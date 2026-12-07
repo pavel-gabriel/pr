@@ -52,8 +52,9 @@ function customerId(sub: Stripe.Subscription): string {
 /**
  * Webhook Stripe — sincronizează abonamentele și planul restaurantului.
  * Configurare: dashboard Stripe → Webhooks → endpoint /api/stripe/webhook cu
- * evenimentele customer.subscription.created / updated / deleted și
- * checkout.session.completed.
+ * evenimentele customer.subscription.created / updated / deleted,
+ * checkout.session.completed, checkout.session.async_payment_succeeded și
+ * checkout.session.async_payment_failed.
  *
  * Semantica de răspuns: 200 pentru evenimentele procesate sau ignorate
  * intenționat; 5xx la orice eroare de bază de date sau de Stripe API, ca
@@ -189,6 +190,83 @@ export async function POST(request: Request) {
   }
 
   /**
+   * Regula anti-dublură: un restaurant are cel mult UN abonament viu. Dacă
+   * există mai multe (două sesiuni Checkout plătite), PĂSTRĂM CEL MAI VECHI
+   * (după `created` din Stripe, apoi după id, ca să fie determinist) și le
+   * anulăm pe celelalte, rambursând plata deja încasată pe ele. Întoarce true
+   * dacă `sub` e una dintre cele anulate (nu se mai oglindește în baza noastră).
+   */
+  async function resolveDuplicateSubscriptions(
+    sub: Stripe.Subscription,
+    restaurantId: string
+  ): Promise<boolean> {
+    const rows =
+      must(
+        await admin
+          .from("subscriptions")
+          .select("stripe_customer_id")
+          .eq("restaurant_id", restaurantId),
+        "subscriptions select"
+      ) ?? [];
+    const customers = new Set<string>([customerId(sub)]);
+    for (const r of rows) if (r.stripe_customer_id) customers.add(r.stripe_customer_id);
+
+    const live = new Map<string, Stripe.Subscription>();
+    live.set(sub.id, sub);
+    for (const customer of customers) {
+      const subs = await stripe.subscriptions.list({
+        customer,
+        status: "all",
+        limit: 100,
+      });
+      for (const s of subs.data) {
+        if (
+          s.metadata?.kind !== "seo_monitor" &&
+          s.metadata?.restaurant_id === restaurantId &&
+          ACTIVE_STATUSES.includes(s.status)
+        ) {
+          live.set(s.id, s);
+        }
+      }
+    }
+    if (live.size < 2) return false;
+
+    const ordered = [...live.values()].sort(
+      (x, y) => x.created - y.created || x.id.localeCompare(y.id)
+    );
+    const [, ...duplicates] = ordered;
+    let selfCanceled = false;
+    for (const dup of duplicates) {
+      // Întâi rambursarea (cu cheie de idempotență), apoi anularea: dacă
+      // ceva pică, Stripe reîncearcă, iar abonamentul încă vizibil ca viu
+      // reia exact aceiași pași.
+      const invoiceId =
+        typeof dup.latest_invoice === "string"
+          ? dup.latest_invoice
+          : dup.latest_invoice?.id;
+      if (invoiceId) {
+        const payments = await stripe.invoicePayments.list({
+          invoice: invoiceId,
+          status: "paid",
+        });
+        for (const p of payments.data) {
+          const pi = p.payment.payment_intent;
+          const piId = typeof pi === "string" ? pi : pi?.id;
+          if (!piId) continue;
+          await stripe.refunds.create(
+            { payment_intent: piId, metadata: { reason: "abonament_duplicat" } },
+            { idempotencyKey: `dup-refund-${dup.id}-${piId}` }
+          );
+        }
+      }
+      await stripe.subscriptions.cancel(dup.id, { invoice_now: false, prorate: false });
+      console.error("Abonament duplicat anulat și rambursat", dup.id, "restaurant", restaurantId);
+      if (dup.id === sub.id) selfCanceled = true;
+    }
+    return selfCanceled;
+  }
+
+  /**
    * Scrie oglinda abonamentului doar dacă evenimentul nu e depășit: Stripe nu
    * garantează ordinea, iar un `updated` vechi nu are voie să suprascrie o
    * stare mai nouă. Reperul e `updated_at`, stocat ca momentul evenimentului.
@@ -210,6 +288,14 @@ export async function POST(request: Request) {
 
     const restaurantId = sub.metadata?.restaurant_id ?? existing?.restaurant_id;
     if (!restaurantId) return; // abonament care nu ține de aplicație — ignorat
+
+    // Abonament nou-nouț, viu: verificăm să nu fie dublura altuia.
+    if (
+      ACTIVE_STATUSES.includes(sub.status) &&
+      (await resolveDuplicateSubscriptions(sub, restaurantId))
+    ) {
+      return; // dublura anulată nu intră în oglindă; `deleted` o va marca anulată
+    }
 
     if (existing) {
       const storedAt = new Date(existing.updated_at).getTime();
@@ -275,6 +361,35 @@ export async function POST(request: Request) {
     await recomputeRestaurantPlan(restaurantId);
   }
 
+  /**
+   * Plata unică pentru un raport SEO la cerere → monitorul devine activ
+   * (UPDATE condiționat: doar din pending_payment) și raportul se generează în
+   * fundal, o singură dată (revendicare atomică în generateMonitorReport).
+   * Apelată din `completed` (card) și din `async_payment_succeeded`; fiind
+   * idempotentă, o livrare repetată sau ambele evenimente nu duplică raportul.
+   */
+  async function activateSeoMonitorPayment(session: Stripe.Checkout.Session) {
+    if (session.metadata?.kind !== "seo_monitor" || session.mode !== "payment") return;
+    const monitorId = session.metadata.monitor_id;
+    if (!monitorId) return;
+    must(
+      await admin
+        .from("seo_monitors")
+        .update({
+          status: "active",
+          stripe_customer_id:
+            typeof session.customer === "string" ? session.customer : null,
+        })
+        .eq("id", monitorId)
+        .eq("status", "pending_payment")
+        .select("id"),
+      "seo_monitors update"
+    );
+    // Și la redelivery: dacă raportul există deja, revendicarea condiționată
+    // nu mai lasă nimic de făcut.
+    scheduleFirstMonitorReport(monitorId);
+  }
+
   async function handleEvent() {
     switch (event.type) {
       case "customer.subscription.created":
@@ -284,33 +399,10 @@ export async function POST(request: Request) {
         break;
       case "checkout.session.completed": {
         const session = event.data.object;
-        // Plata unică pentru un raport SEO la cerere → monitorul devine activ
-        // (UPDATE condiționat: doar din pending_payment) și raportul se
-        // generează în fundal, o singură dată (revendicare atomică în
-        // generateMonitorReport).
-        if (
-          session.metadata?.kind === "seo_monitor" &&
-          session.mode === "payment" &&
-          session.payment_status === "paid"
-        ) {
-          const monitorId = session.metadata.monitor_id;
-          must(
-            await admin
-              .from("seo_monitors")
-              .update({
-                status: "active",
-                stripe_customer_id:
-                  typeof session.customer === "string" ? session.customer : null,
-              })
-              .eq("id", monitorId)
-              .eq("status", "pending_payment")
-              .select("id"),
-            "seo_monitors update"
-          );
-          // Și la redelivery: dacă raportul există deja, revendicarea
-          // condiționată nu mai lasă nimic de făcut.
-          scheduleFirstMonitorReport(monitorId);
-        }
+        // Card: plata e confirmată chiar acum. Metodele asincrone (debit
+        // bancar etc.) închid sesiunea ca „unpaid”; le activează ulterior
+        // `async_payment_succeeded`.
+        if (session.payment_status === "paid") await activateSeoMonitorPayment(session);
         if (session.subscription) {
           const sub = await stripe.subscriptions.retrieve(
             typeof session.subscription === "string"
@@ -318,6 +410,18 @@ export async function POST(request: Request) {
               : session.subscription.id
           );
           await syncSubscription(sub);
+        }
+        break;
+      }
+      case "checkout.session.async_payment_succeeded":
+        await activateSeoMonitorPayment(event.data.object);
+        break;
+      case "checkout.session.async_payment_failed": {
+        // Plata asincronă a eșuat: monitorul rămâne în pending_payment
+        // (neactivat, fără raport). Doar logăm — clientul poate relua plata.
+        const session = event.data.object;
+        if (session.metadata?.kind === "seo_monitor") {
+          console.error("Plata asincronă pentru raportul SEO a eșuat", session.id);
         }
         break;
       }

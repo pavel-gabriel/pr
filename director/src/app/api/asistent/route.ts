@@ -6,8 +6,8 @@ import {
   searchListings,
   type AssistantContext,
 } from "@/lib/assistant";
-import { checkRateLimit } from "@/lib/rate-limit";
-import { clientIp, hashIp } from "@/lib/safe";
+import { checkRateLimit, trustedClientIp } from "@/lib/rate-limit";
+import { hashIp } from "@/lib/safe";
 import type { City, ListingCategory, ListingTag } from "@/lib/types";
 
 // Limite pe baza de date (vezi lib/rate-limit.ts): per IP (hash) și global.
@@ -18,7 +18,7 @@ const IP_MAX_PER_DAY = 60;
 const GLOBAL_DAY_MAX = 3000; // plafon de cost pentru întregul site
 
 export async function POST(request: Request) {
-  const ipHash = hashIp(clientIp(request.headers));
+  const ipHash = hashIp(trustedClientIp(request.headers));
   const [minuteOk, dayOk, globalOk] = await Promise.all([
     checkRateLimit(`asistent:min:${ipHash}`, IP_WINDOW_SECONDS, IP_MAX_PER_MINUTE),
     checkRateLimit(`asistent:zi:${ipHash}`, IP_DAY_SECONDS, IP_MAX_PER_DAY),

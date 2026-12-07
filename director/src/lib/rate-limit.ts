@@ -43,3 +43,26 @@ export async function checkRateLimit(
     return memoryCheck(key, windowSeconds, Math.max(1, Math.floor(max / 3)));
   }
 }
+
+/**
+ * IP-ul vizitatorului pentru plafonare, din antete pe care clientul nu le
+ * poate falsifica:
+ *  1. `x-vercel-forwarded-for` — pus de Vercel, care suprascrie orice valoare
+ *     trimisă de client;
+ *  2. altfel, ULTIMA intrare din `x-forwarded-for`: fiecare proxy adaugă la
+ *     coadă adresa de la care a primit cererea, deci ultima o scrie cel mai
+ *     apropiat proxy de încredere. Prima intrare vine de la client și poate fi
+ *     inventată la fiecare cerere, ocolind plafonul per IP.
+ * `x-real-ip` nu se mai folosește: pe un host care nu îl suprascrie, e
+ * controlat de client. Valoarea se hash-uiește apoi (hashIp) — IP-ul brut nu
+ * se stochează niciodată.
+ */
+export function trustedClientIp(headers: Headers): string {
+  const last = (value: string | null) =>
+    value?.split(",").at(-1)?.trim() || "";
+  return (
+    last(headers.get("x-vercel-forwarded-for")) ||
+    last(headers.get("x-forwarded-for")) ||
+    "necunoscut"
+  );
+}

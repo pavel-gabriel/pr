@@ -164,13 +164,49 @@ export async function startCheckout(formData: FormData) {
   // Taxa de configurare și proba gratuită se acordă o singură dată.
   const isReturning = state.hadAnySub || (priorRows ?? []).length > 0;
   const grantTrial = !state.hadTrial && !isReturning && restaurant.plan === "trial";
-  const existingCustomer = customerIds[0];
+  // Mereu cu un customer Stripe al nostru: fără el sesiunile deschise nu pot fi
+  // găsite (Checkout cu doar `customer_email` nu are customer până la plată).
+  // Cheia de idempotență face ca două cereri simultane să primească același
+  // customer, nu doi.
+  let customerId = customerIds[0];
+  if (!customerId) {
+    try {
+      const created = await stripe.customers.create(
+        { email: user.email, metadata: { owner_id: user.id } },
+        { idempotencyKey: `aditie-customer-${user.id}` }
+      );
+      customerId = created.id;
+    } catch {
+      billingError("Nu am putut deschide plata. Încearcă din nou.");
+    }
+  }
 
-  const session = await stripe.checkout.sessions.create({
+  // Sesiuni Checkout deja deschise pentru acest restaurant: dacă e pentru
+  // același plan o refolosim, altfel o expirăm — așa două sesiuni nu pot fi
+  // plătite amândouă și nu apar două abonamente.
+  let reuseUrl: string | null = null;
+  try {
+    const open = await stripe.checkout.sessions.list({
+      customer: customerId,
+      status: "open",
+      limit: 100,
+    });
+    for (const s of open.data) {
+      if (s.mode !== "subscription" || s.metadata?.restaurant_id !== restaurant.id) continue;
+      if (s.metadata?.plan === plan && s.url && !reuseUrl) {
+        reuseUrl = s.url;
+      } else {
+        await stripe.checkout.sessions.expire(s.id);
+      }
+    }
+  } catch {
+    billingError("Nu am putut verifica plățile în curs. Încearcă din nou.");
+  }
+  if (reuseUrl) redirect(reuseUrl);
+
+  const sessionParams: Stripe.Checkout.SessionCreateParams = {
     mode: "subscription",
-    ...(existingCustomer
-      ? { customer: existingCustomer }
-      : { customer_email: user.email }),
+    customer: customerId,
     line_items: [
       { price: priceId, quantity: 1 },
       ...(setupPrice && !isReturning ? [{ price: setupPrice, quantity: 1 }] : []),
@@ -183,9 +219,21 @@ export async function startCheckout(formData: FormData) {
     success_url: `${siteUrl}/app/abonament?success=1`,
     cancel_url: `${siteUrl}/app/abonament`,
     locale: "ro",
-  });
+  };
 
-  redirect(session.url!);
+  // Cheie de idempotență pe fereastră de 10 minute: două cereri simultane
+  // pentru același plan primesc aceeași sesiune, nu două.
+  const bucket = Math.floor(Date.now() / (10 * 60 * 1000));
+  const idempotencyKey = `aditie-checkout-${restaurant.id}-${plan}-${grantTrial ? "t" : "n"}-${isReturning ? "r" : "f"}-${bucket}`;
+  let session: Stripe.Checkout.Session;
+  try {
+    session = await stripe.checkout.sessions.create(sessionParams, { idempotencyKey });
+  } catch {
+    billingError("Nu am putut deschide plata. Încearcă din nou.");
+  }
+  if (!session.url) billingError("Nu am putut deschide plata. Încearcă din nou.");
+
+  redirect(session.url);
 }
 
 /** Portalul Stripe — clientul își gestionează singur plata/anularea. */
