@@ -158,7 +158,12 @@ etapa respectivă. Poți adăuga secretele pe rând.
    - `https://director.ftfconsulting.ro/api/stripe/webhook`
 
    Evenimente: `customer.subscription.created`, `.updated`, `.deleted`,
-   `checkout.session.completed`. Fiecare endpoint are propriul
+   `checkout.session.completed`, `checkout.session.async_payment_succeeded`
+   și `checkout.session.async_payment_failed`. Ultimele două sunt
+   **obligatorii**: metodele de plată care se decontează ulterior (debit
+   bancar, unele portofele) finalizează sesiunea neplătită și confirmă abia
+   prin ele — fără ele, un client care plătește astfel e debitat și nu
+   primește raportul. Fiecare endpoint are propriul
    `STRIPE_WEBHOOK_SECRET` — nu le amesteca.
 2. **Price ID-uri:** `STRIPE_PRICE_START` și `STRIPE_PRICE_PRO` trebuie să fie
    prețuri *recurente*, pe aceeași monedă și același interval.
@@ -211,6 +216,8 @@ referință de conținut; e exclus din lint și din build.
 5. Configurezi variabilele de mediu în ambele proiecte Vercel
    (`.env.example` și `director/.env.example` sunt lista completă).
    Nou și obligatoriu: **`FAL_WEBHOOK_SECRET`** și **`RATE_LIMIT_SALT`**.
+   Fără `FAL_WEBHOOK_SECRET`, webhook-ul video refuză tot (401) și clipurile
+   se finalizează doar prin polling.
 6. Adaugi domeniile în Vercel, apoi DNS-ul (secțiunea 3).
 7. Supabase Auth redirect URLs, webhook-uri Stripe.
 8. Dezactivezi GitHub Pages.
@@ -238,3 +245,28 @@ curl -s -o /dev/null -w '%{http_code}\n' -X PATCH \
 
 Ultima comandă e cea importantă: înainte de migrația `0009` întorcea `200` și
 orice utilizator logat devenea admin.
+
+---
+
+## 10. Uploadul pozelor — de ce nu mai trece prin server
+
+Vercel limitează payload-ul unei funcții serverless la 4,5 MB, **pe toată
+cererea**. Fluxul de video din Studio acceptă trei poze, deci limita nu putea
+fi mărită — trebuia ocolită.
+
+Browserul urcă acum direct în Supabase Storage: serverul emite un bilet
+(cale + token semnat), **alege el calea** din sesiune, iar Server Action-ul
+primește doar șiruri scurte. După upload, serverul verifică dimensiunea reală
+din metadate și tipul real din primii octeți, și șterge obiectul dacă nu
+corespunde.
+
+Ce înseamnă pentru configurare:
+- Nimic de setat în plus. Folosește aceleași `NEXT_PUBLIC_SUPABASE_URL` /
+  `ANON_KEY` (clientul din browser) și `SUPABASE_SERVICE_ROLE_KEY` (serverul,
+  pentru bilete și verificare).
+- **CSP-ul trebuie să permită gazda Supabase în `connect-src`** — se derivă
+  automat din `NEXT_PUBLIC_SUPABASE_URL` în `src/proxy.ts`. Dacă schimbi
+  proiectul Supabase, antetul se schimbă singur; dacă variabila lipsește la
+  build, gazda nu intră în CSP și uploadul va fi blocat de browser.
+- Limitele reale sunt pe bucket (`file_size_limit`, `allowed_mime_types`,
+  migrațiile `0009` și `0011`), deci verifică-le dacă schimbi proiectul.

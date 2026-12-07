@@ -3,8 +3,16 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { sniffImageMime } from "@/lib/image-type";
+import {
+  parseIssuedPaths,
+  publicUrl,
+  removeUploads,
+  verifyUploadedImage,
+} from "@/lib/upload/server";
+import { UPLOAD_MESSAGES, UPLOAD_PURPOSES } from "@/lib/upload/shared";
 import type { Restaurant } from "@/lib/types";
+
+const IMAGES_BUCKET = UPLOAD_PURPOSES.menu.bucket;
 
 /** Restaurantul utilizatorului curent (primul — un restaurant per cont în MVP). */
 export async function getOwnedRestaurant(): Promise<Restaurant | null> {
@@ -36,39 +44,36 @@ function slugify(value: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-function detectImageType(
-  buf: Uint8Array
-): { mime: "image/jpeg" | "image/png" | "image/webp"; ext: "jpg" | "png" | "webp" } | null {
-  const mime = sniffImageMime(buf);
-  if (mime === "image/jpeg") return { mime, ext: "jpg" };
-  if (mime === "image/png") return { mime, ext: "png" };
-  if (mime === "image/webp") return { mime, ext: "webp" };
-  return null;
+/**
+ * Poza a fost încărcată deja de browser direct în Storage; aici primim doar
+ * calea. O verificăm (formă, dimensiune reală, tip real din octeți) și, dacă
+ * trece, întoarcem URL-ul public. Poza invalidă se șterge din Storage.
+ */
+async function consumeUploadedImage(
+  formData: FormData,
+  field: string,
+  restaurantId: string
+): Promise<{ url: string; path: string } | null> {
+  const { valid, hasInvalid } = parseIssuedPaths(formData.getAll(field), restaurantId);
+  if (hasInvalid || valid.length > 1) {
+    await removeUploads(IMAGES_BUCKET, valid);
+    throw new Error(UPLOAD_MESSAGES.invalid);
+  }
+  if (valid.length === 0) return null;
+  const result = await verifyUploadedImage({
+    bucket: IMAGES_BUCKET,
+    folder: restaurantId,
+    path: valid[0],
+    maxBytes: UPLOAD_PURPOSES.menu.maxBytes,
+  });
+  if (!result.ok) throw new Error(result.error);
+  return { url: publicUrl(IMAGES_BUCKET, result.path), path: result.path };
 }
 
-async function uploadImage(
-  file: File,
-  restaurantId: string
-): Promise<string | null> {
-  if (!file || file.size === 0) return null;
-  if (file.size > 5 * 1024 * 1024) {
-    throw new Error("Imaginea depășește 5MB.");
-  }
-  // Extensia și content-type vin dintr-o listă permisă, stabilită după
-  // conținutul real al fișierului — nu din File.name / File.type.
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const detected = detectImageType(bytes);
-  if (!detected) {
-    throw new Error("Imaginea trebuie să fie JPG, PNG sau WebP.");
-  }
-  const supabase = await createClient();
-  const path = `${restaurantId}/${crypto.randomUUID()}.${detected.ext}`;
-  const { error } = await supabase.storage
-    .from("menu-images")
-    .upload(path, bytes, { contentType: detected.mime });
-  if (error) throw new Error(`Upload eșuat: ${error.message}`);
-  const { data } = supabase.storage.from("menu-images").getPublicUrl(path);
-  return data.publicUrl;
+/** Șterge poza trimisă într-un formular refuzat înainte de a fi folosită. */
+async function discardSubmittedImage(formData: FormData, restaurantId: string) {
+  const { valid } = parseIssuedPaths(formData.getAll("image_path"), restaurantId);
+  await removeUploads(IMAGES_BUCKET, valid);
 }
 
 // ── Restaurant ────────────────────────────────────────────────────────────
@@ -111,10 +116,13 @@ export async function updateRestaurant(formData: FormData) {
   const restaurant = await getOwnedRestaurant();
   if (!restaurant) redirect("/app");
 
-  const logoFile = formData.get("logo") as File | null;
-  let logoUrl: string | null = null;
-  if (logoFile && logoFile.size > 0) {
-    logoUrl = await uploadImage(logoFile, restaurant.id);
+  let logo: { url: string; path: string } | null = null;
+  try {
+    logo = await consumeUploadedImage(formData, "logo_path", restaurant.id);
+  } catch (e) {
+    redirect(
+      `/app?error=${encodeURIComponent(e instanceof Error ? e.message : "Upload eșuat")}`
+    );
   }
 
   const { error } = await supabase
@@ -127,11 +135,15 @@ export async function updateRestaurant(formData: FormData) {
       phone: String(formData.get("phone") ?? "").trim() || null,
       brand_color: String(formData.get("brand_color") || restaurant.brand_color),
       is_published: formData.get("is_published") === "on",
-      ...(logoUrl ? { logo_url: logoUrl } : {}),
+      ...(logo ? { logo_url: logo.url } : {}),
     })
     .eq("id", restaurant.id);
 
-  if (error) redirect(`/app?error=${encodeURIComponent(error.message)}`);
+  if (error) {
+    // Poza nu a ajuns în nicio înregistrare: nu o lăsăm orfană în Storage.
+    if (logo) await removeUploads(IMAGES_BUCKET, [logo.path]);
+    redirect(`/app?error=${encodeURIComponent(error.message)}`);
+  }
   revalidatePath("/app");
   revalidatePath(`/m/${restaurant.slug}`);
   redirect("/app");
@@ -183,14 +195,15 @@ export async function createItem(formData: FormData) {
   const name = String(formData.get("name") ?? "").trim();
   const categoryId = String(formData.get("category_id") ?? "");
   const priceLei = parseFloat(String(formData.get("price") || "0"));
-  if (!name || !categoryId) redirect("/app/meniu?error=Nume+si+categorie+obligatorii");
+  if (!name || !categoryId) {
+    // Poza (dacă există) a fost deja încărcată de browser: o ștergem.
+    await discardSubmittedImage(formData, restaurant.id);
+    redirect("/app/meniu?error=Nume+si+categorie+obligatorii");
+  }
 
-  const imageFile = formData.get("image") as File | null;
-  let imageUrl: string | null = null;
+  let image: { url: string; path: string } | null = null;
   try {
-    if (imageFile && imageFile.size > 0) {
-      imageUrl = await uploadImage(imageFile, restaurant.id);
-    }
+    image = await consumeUploadedImage(formData, "image_path", restaurant.id);
   } catch (e) {
     redirect(
       `/app/meniu?error=${encodeURIComponent(e instanceof Error ? e.message : "Upload eșuat")}`
@@ -206,14 +219,17 @@ export async function createItem(formData: FormData) {
     description_en:
       String(formData.get("description_en") ?? "").trim() || null,
     price_cents: Math.round((Number.isFinite(priceLei) ? priceLei : 0) * 100),
-    image_url: imageUrl,
+    image_url: image?.url ?? null,
     allergens: String(formData.get("allergens") ?? "")
       .split(",")
       .map((a) => a.trim())
       .filter(Boolean),
   });
 
-  if (error) redirect(`/app/meniu?error=${encodeURIComponent(error.message)}`);
+  if (error) {
+    if (image) await removeUploads(IMAGES_BUCKET, [image.path]);
+    redirect(`/app/meniu?error=${encodeURIComponent(error.message)}`);
+  }
   revalidatePath("/app/meniu");
   revalidatePath(`/m/${restaurant.slug}`);
   redirect("/app/meniu");
@@ -227,13 +243,16 @@ export async function updateItem(formData: FormData) {
   const id = String(formData.get("id"));
   const priceLei = parseFloat(String(formData.get("price") || "0"));
 
-  const imageFile = formData.get("image") as File | null;
-  let imageUrl: string | null = null;
-  if (imageFile && imageFile.size > 0) {
-    imageUrl = await uploadImage(imageFile, restaurant.id);
+  let image: { url: string; path: string } | null = null;
+  try {
+    image = await consumeUploadedImage(formData, "image_path", restaurant.id);
+  } catch (e) {
+    redirect(
+      `/app/meniu?error=${encodeURIComponent(e instanceof Error ? e.message : "Upload eșuat")}`
+    );
   }
 
-  await supabase
+  const { error } = await supabase
     .from("menu_items")
     .update({
       name: String(formData.get("name") ?? "").trim(),
@@ -247,10 +266,14 @@ export async function updateItem(formData: FormData) {
         .split(",")
         .map((a) => a.trim())
         .filter(Boolean),
-      ...(imageUrl ? { image_url: imageUrl } : {}),
+      ...(image ? { image_url: image.url } : {}),
     })
     .eq("id", id)
     .eq("restaurant_id", restaurant.id);
+  if (error) {
+    if (image) await removeUploads(IMAGES_BUCKET, [image.path]);
+    redirect(`/app/meniu?error=${encodeURIComponent(error.message)}`);
+  }
 
   revalidatePath("/app/meniu");
   revalidatePath(`/m/${restaurant.slug}`);

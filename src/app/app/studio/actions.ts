@@ -25,7 +25,13 @@ import {
 import { findOccasion } from "@/lib/occasions";
 import { getOwnedRestaurant } from "../actions";
 import { videosUsedThisMonth } from "../video/actions";
-import { sniffImageMime, type PhotoMime } from "@/lib/image-type";
+import {
+  parseIssuedPaths,
+  publicUrl,
+  removeUploads,
+  verifyUploadedImage,
+} from "@/lib/upload/server";
+import { UPLOAD_MESSAGES, UPLOAD_PURPOSES } from "@/lib/upload/shared";
 
 async function requireUser() {
   const supabase = await createClient();
@@ -252,10 +258,21 @@ export async function getStudioUsage() {
 export async function generateStudioVideo(formData: FormData) {
   const user = await requireUser();
 
+  // Pozele au fost încărcate deja de browser direct în Storage; aici primim
+  // doar căile. Orice refuz de mai jos trebuie să le șteargă, altfel rămân
+  // orfane în bucket.
+  const { valid: uploadedPaths, hasInvalid } = parseIssuedPaths(
+    formData.getAll("image_paths"),
+    user.id
+  );
+  const { bucket } = UPLOAD_PURPOSES.promo;
+  async function refuse(message: string): Promise<never> {
+    await removeUploads(bucket, uploadedPaths);
+    return studioError(message);
+  }
+
   if (!isVideoConfigured()) {
-    redirect(
-      `/app/studio?error=${encodeURIComponent("Generarea video nu este configurată încă (lipsește cheia fal.ai).")}`
-    );
+    return refuse("Generarea video nu este configurată încă (lipsește cheia fal.ai).");
   }
 
   const kind = String(formData.get("kind") ?? "locatie");
@@ -264,27 +281,23 @@ export async function generateStudioVideo(formData: FormData) {
   const aspectRatio =
     String(formData.get("aspect_ratio")) === "9:16" ? "9:16" : "16:9";
 
-  const files = formData
-    .getAll("images")
-    .filter((f): f is File => f instanceof File && f.size > 0)
-    .slice(0, 3);
-  if (files.length === 0) {
-    studioError("Încarcă cel puțin o poză.");
-  }
-  // Tipul real se citește din primii octeți: File.type și File.name vin de la
-  // client, deci un fișier HTML/SVG putea fi stocat ca „.jpg" într-un bucket
-  // public și servit ca atare.
-  const checked: { file: File; mime: PhotoMime }[] = [];
-  for (const file of files) {
-    if (file.size > 5 * 1024 * 1024) {
-      studioError("Pozele trebuie să aibă maximum 5MB.");
-    }
-    const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
-    const mime = sniffImageMime(head);
-    if (!mime) {
-      studioError("Pozele trebuie să fie JPG, PNG sau WebP.");
-    }
-    checked.push({ file, mime: mime! });
+  // O cale care nu are forma emisă de server pentru acest utilizator se
+  // respinge pe loc (nu o ștergem: nu știm al cui e obiectul).
+  if (hasInvalid) return refuse(UPLOAD_MESSAGES.invalid);
+  if (uploadedPaths.length === 0) return refuse("Încarcă cel puțin o poză.");
+  if (uploadedPaths.length > 3) return refuse("Poți folosi maximum 3 poze.");
+
+  // Tipul și dimensiunea reale se verifică în Storage, din octeți: bucket-ul
+  // doar verifică Content-Type-ul declarat de client, care poate minți.
+  // verifyUploadedImage șterge singur obiectul respins.
+  for (const path of uploadedPaths) {
+    const result = await verifyUploadedImage({
+      bucket,
+      folder: user.id,
+      path,
+      maxBytes: UPLOAD_PURPOSES.promo.maxBytes,
+    });
+    if (!result.ok) return refuse(result.error);
   }
 
   const plan = await currentPlan();
@@ -305,7 +318,7 @@ export async function generateStudioVideo(formData: FormData) {
     .select("id")
     .single();
   if (insertError || !job) {
-    studioError("Nu am putut crea jobul. Încearcă din nou.");
+    return refuse("Nu am putut crea jobul. Încearcă din nou.");
   }
 
   /** Eliberează rezervarea: ștergere, iar dacă eșuează, marcare „failed”. */
@@ -346,29 +359,11 @@ export async function generateStudioVideo(formData: FormData) {
   }
   if (quotaMessage) {
     await releaseJob("Cotă depășită");
-    studioError(quotaMessage);
+    return refuse(quotaMessage);
   }
 
-  // Upload-ul pozelor sursă (prima poză e cadrul de pornire al clipului).
-  const imageUrls: string[] = [];
-  let uploadFailure: string | null = null;
-  for (const { file, mime } of checked) {
-    // Extensia și content-type-ul derivă din tipul detectat, nu din client.
-    const ext = mime === "image/jpeg" ? "jpg" : mime === "image/png" ? "png" : "webp";
-    const path = `${user.id}/${crypto.randomUUID()}.${ext}`;
-    const { error } = await admin.storage
-      .from("promo-images")
-      .upload(path, file, { contentType: mime });
-    if (error) {
-      uploadFailure = `Upload eșuat: ${error.message}`;
-      break;
-    }
-    imageUrls.push(admin.storage.from("promo-images").getPublicUrl(path).data.publicUrl);
-  }
-  if (uploadFailure) {
-    await releaseJob("Upload eșuat");
-    studioError(uploadFailure);
-  }
+  // Pozele sursă (prima e cadrul de pornire al clipului) sunt deja în Storage.
+  const imageUrls = uploadedPaths.map((path) => publicUrl(bucket, path));
 
   const { error: urlsError } = await admin
     .from("promo_videos")
@@ -376,7 +371,7 @@ export async function generateStudioVideo(formData: FormData) {
     .eq("id", job.id);
   if (urlsError) {
     await releaseJob("Salvarea pozelor a eșuat");
-    studioError("Nu am putut salva pozele. Încearcă din nou.");
+    return refuse("Nu am putut salva pozele. Încearcă din nou.");
   }
 
   let requestId: string | null = null;
@@ -392,14 +387,20 @@ export async function generateStudioVideo(formData: FormData) {
   }
 
   if (!requestId) {
+    // Nimic nu a plecat către fal.ai, deci pozele nu mai folosesc nimănui:
+    // le ștergem și le scoatem din rând (altfel ar rămâne linkuri moarte).
     const { error: failError } = await admin
       .from("promo_videos")
-      .update({ status: "failed", error: submitError ?? "Trimiterea către fal.ai a eșuat" })
+      .update({
+        status: "failed",
+        error: submitError ?? "Trimiterea către fal.ai a eșuat",
+        source_image_urls: [],
+      })
       .eq("id", job.id);
     if (failError) {
       await admin.from("promo_videos").delete().eq("id", job.id);
     }
-    studioError("Trimiterea către fal.ai a eșuat — verifică cheia FAL_KEY.");
+    return refuse("Trimiterea către fal.ai a eșuat — verifică cheia FAL_KEY.");
   }
 
   // Clipul a plecat deja către fal.ai (se facturează): fără request_id salvat,

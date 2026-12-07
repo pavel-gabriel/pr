@@ -18,33 +18,13 @@ function supabaseImageHost(): string {
 }
 
 /**
- * Antete de securitate aplicate pe tot site-ul.
+ * Antete de securitate independente de rută.
  *
- * CSP: `script-src` e încă permisiv ('unsafe-inline'/'unsafe-eval') pentru că
- * Next.js injectează scripturi inline fără nonce. Restul directivelor aduc
- * totuși protecție reală: blochează deturnarea formularelor (`form-action`),
- * injecția de <base> (`base-uri`), plugin-urile (`object-src`) și încadrarea
- * în iframe străin (`frame-ancestors`). Întărirea pe bază de nonce se face
- * separat, în proxy.ts, pentru a putea fi testată fără a rupe paginile.
+ * CSP NU e aici: are nevoie de un nonce per cerere, deci se construiește în
+ * `src/proxy.ts`. O singură sursă de adevăr — două antete CSP s-ar aplica
+ * simultan și ar fi imposibil de urmărit ce blochează ce.
  */
-const csp = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
-  "style-src 'self' 'unsafe-inline'",
-  `img-src 'self' data: blob: https://${supabaseImageHost()}`,
-  `media-src 'self' blob: https://${supabaseImageHost()}`,
-  "font-src 'self' data:",
-  `connect-src 'self' https://${supabaseImageHost()} https://api.stripe.com`,
-  "frame-src https://js.stripe.com https://hooks.stripe.com",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self' https://checkout.stripe.com",
-  "frame-ancestors 'self'",
-  "upgrade-insecure-requests",
-].join("; ");
-
 const securityHeaders = [
-  { key: "Content-Security-Policy", value: csp },
   {
     key: "Strict-Transport-Security",
     value: "max-age=63072000; includeSubDomains; preload",
@@ -82,15 +62,9 @@ const nextConfig: NextConfig = {
       { source: "/:path*", headers: securityHeaders },
       {
         // Meniurile QR trebuie să poată fi încorporate de restaurant pe
-        // propriul site, deci aici nu blocăm încadrarea în iframe.
+        // propriul site. `frame-ancestors` pentru /m/* se pune în proxy.ts.
         source: "/m/:path*",
-        headers: [
-          { key: "X-Frame-Options", value: "" },
-          {
-            key: "Content-Security-Policy",
-            value: csp.replace("frame-ancestors 'self'", "frame-ancestors *"),
-          },
-        ],
+        headers: [{ key: "X-Frame-Options", value: "" }],
       },
     ];
   },

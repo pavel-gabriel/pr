@@ -7,6 +7,13 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { slugify } from "@/lib/types";
 import { safeWebUrl } from "@/lib/safe";
+import {
+  parseIssuedPaths,
+  publicUrl,
+  removeUploads,
+  verifyUploadedImage,
+} from "@/lib/upload/server";
+import { MAX_LISTING_IMAGES, UPLOAD_MESSAGES, UPLOAD_PURPOSES } from "@/lib/upload/shared";
 
 async function requireUser() {
   const supabase = await createClient();
@@ -17,22 +24,47 @@ async function requireUser() {
   return user;
 }
 
-async function uploadImages(files: File[], listingKey: string): Promise<string[]> {
-  const admin = createAdminClient();
-  const urls: string[] = [];
-  for (const file of files.slice(0, 8)) {
-    if (!file || file.size === 0) continue;
-    if (file.size > 5 * 1024 * 1024) continue; // sărim peste fișierele >5MB
-    const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
-    const path = `${listingKey}/${crypto.randomUUID()}.${ext}`;
-    const { error } = await admin.storage
-      .from("listing-images")
-      .upload(path, file, { contentType: file.type || "image/jpeg" });
-    if (!error) {
-      urls.push(admin.storage.from("listing-images").getPublicUrl(path).data.publicUrl);
-    }
+const IMAGES_BUCKET = UPLOAD_PURPOSES.listing.bucket;
+
+/** Pozele trimise de formular (căi emise de server pentru acest utilizator). */
+function submittedImagePaths(formData: FormData, userId: string) {
+  return parseIssuedPaths(formData.getAll("image_paths"), userId);
+}
+
+/**
+ * Pozele au fost încărcate deja de browser direct în Storage; aici primim doar
+ * căile. Fiecare se verifică (formă, dimensiune reală, tip real din octeți —
+ * nu Content-Type-ul sau extensia venite de la client); cea respinsă se
+ * șterge. La primul refuz le ștergem pe toate, ca să nu rămână orfane.
+ */
+async function consumeUploadedImages(
+  formData: FormData,
+  userId: string,
+  room: number
+): Promise<{ ok: true; paths: string[]; urls: string[] } | { ok: false; error: string }> {
+  const { valid, hasInvalid } = submittedImagePaths(formData, userId);
+  const refuse = async (error: string) => {
+    await removeUploads(IMAGES_BUCKET, valid);
+    return { ok: false as const, error };
+  };
+  if (hasInvalid) return refuse(UPLOAD_MESSAGES.invalid);
+  if (valid.length > room) {
+    return refuse(`O listare poate avea maximum ${MAX_LISTING_IMAGES} poze.`);
   }
-  return urls;
+  for (const path of valid) {
+    const result = await verifyUploadedImage({
+      bucket: IMAGES_BUCKET,
+      folder: userId,
+      path,
+      maxBytes: UPLOAD_PURPOSES.listing.maxBytes,
+    });
+    if (!result.ok) return refuse(result.error);
+  }
+  return {
+    ok: true,
+    paths: valid,
+    urls: valid.map((path) => publicUrl(IMAGES_BUCKET, path)),
+  };
 }
 
 function listingFieldsFrom(formData: FormData) {
@@ -70,14 +102,19 @@ function validateOutboundUrls(fields: ReturnType<typeof listingFieldsFrom>): str
 export async function createListing(formData: FormData) {
   const user = await requireUser();
   const fields = listingFieldsFrom(formData);
+  // Orice refuz de mai jos șterge pozele deja încărcate de browser.
+  async function bail(message: string): Promise<never> {
+    await removeUploads(IMAGES_BUCKET, submittedImagePaths(formData, user.id).valid);
+    return redirect(`/cont/adauga?error=${encodeURIComponent(message)}`);
+  }
   const urlError = validateOutboundUrls(fields);
-  if (urlError) redirect(`/cont/adauga?error=${encodeURIComponent(urlError)}`);
+  if (urlError) return bail(urlError);
   fields.website = safeWebUrl(fields.website);
   fields.google_maps_url = safeWebUrl(fields.google_maps_url);
   const categoryId = String(formData.get("category_id") ?? "");
   const cityId = String(formData.get("city_id") ?? "");
   if (!fields.name || !categoryId || !cityId) {
-    redirect(`/cont/adauga?error=${encodeURIComponent("Numele, categoria și orașul sunt obligatorii.")}`);
+    return bail("Numele, categoria și orașul sunt obligatorii.");
   }
 
   const admin = createAdminClient();
@@ -89,10 +126,8 @@ export async function createListing(formData: FormData) {
     .maybeSingle();
   if (slugTaken) slug = `${slug}-${crypto.randomUUID().slice(0, 4)}`;
 
-  const images = await uploadImages(
-    formData.getAll("images").filter((f): f is File => f instanceof File),
-    slug
-  );
+  const uploaded = await consumeUploadedImages(formData, user.id, MAX_LISTING_IMAGES);
+  if (!uploaded.ok) redirect(`/cont/adauga?error=${encodeURIComponent(uploaded.error)}`);
 
   const { data: listing, error } = await admin
     .from("listings")
@@ -101,13 +136,14 @@ export async function createListing(formData: FormData) {
       slug,
       category_id: categoryId,
       city_id: cityId,
-      images,
+      images: uploaded.urls,
       status: "pending",
       ...fields,
     })
     .select("id")
     .single();
   if (error || !listing) {
+    await removeUploads(IMAGES_BUCKET, uploaded.paths);
     redirect(`/cont/adauga?error=${encodeURIComponent(error?.message ?? "Eroare la salvare.")}`);
   }
 
@@ -129,31 +165,44 @@ export async function updateListing(formData: FormData) {
   const admin = createAdminClient();
   const { data: listing } = await admin
     .from("listings")
-    .select("id, owner_id, slug, images")
+    .select("id, owner_id, images")
     .eq("id", id)
     .maybeSingle();
-  if (!listing || listing.owner_id !== user.id) redirect("/cont");
+  // Orice refuz de mai jos șterge pozele deja încărcate de browser.
+  async function bail(to: string, message?: string): Promise<never> {
+    await removeUploads(IMAGES_BUCKET, submittedImagePaths(formData, user.id).valid);
+    return redirect(message ? `${to}?error=${encodeURIComponent(message)}` : to);
+  }
+  if (!listing || listing.owner_id !== user.id) return bail("/cont");
 
   const fields = listingFieldsFrom(formData);
   const urlError = validateOutboundUrls(fields);
-  if (urlError) redirect(`/cont/editare/${id}?error=${encodeURIComponent(urlError)}`);
+  if (urlError) return bail(`/cont/editare/${id}`, urlError);
   fields.website = safeWebUrl(fields.website);
   fields.google_maps_url = safeWebUrl(fields.google_maps_url);
-  if (!fields.name) redirect(`/cont/editare/${id}?error=${encodeURIComponent("Numele este obligatoriu.")}`);
+  if (!fields.name) return bail(`/cont/editare/${id}`, "Numele este obligatoriu.");
 
-  const newImages = await uploadImages(
-    formData.getAll("images").filter((f): f is File => f instanceof File),
-    listing.slug
+  const uploaded = await consumeUploadedImages(
+    formData,
+    user.id,
+    Math.max(0, MAX_LISTING_IMAGES - listing.images.length)
   );
+  if (!uploaded.ok) {
+    redirect(`/cont/editare/${id}?error=${encodeURIComponent(uploaded.error)}`);
+  }
 
-  await admin
+  const { error: updateError } = await admin
     .from("listings")
     .update({
       ...fields,
       // Pozele noi se adaugă la cele existente (max 8 în total).
-      images: [...listing.images, ...newImages].slice(0, 8),
+      images: [...listing.images, ...uploaded.urls],
     })
     .eq("id", id);
+  if (updateError) {
+    await removeUploads(IMAGES_BUCKET, uploaded.paths);
+    redirect(`/cont/editare/${id}?error=${encodeURIComponent(updateError.message)}`);
+  }
 
   const tagIds = formData.getAll("tags").map(String).filter(Boolean);
   await admin.from("listing_tag_map").delete().eq("listing_id", id);

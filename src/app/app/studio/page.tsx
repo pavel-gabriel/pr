@@ -20,6 +20,8 @@ import {
   reviewReplyAction,
 } from "./actions";
 import { createPoster } from "./poster-actions";
+import { ImageUploader } from "@/components/image-uploader";
+import { resolvePosterUrls } from "@/lib/upload/poster-url";
 import { PromoTextResult, kindLabel } from "./text-result";
 
 export const metadata = { title: "Studio de promovare" };
@@ -94,6 +96,13 @@ export default async function StudioPage({
     svg_url: string;
     created_at: string;
   }[];
+  // Afișele noi sunt într-un bucket privat: URL semnat, emis doar pentru
+  // rândurile utilizatorului (filtrate mai sus cu owner_id). Cele vechi au
+  // deja un URL public absolut și rămân neschimbate.
+  const posterUrls = await resolvePosterUrls(
+    promoPosters.map((p) => p.svg_url),
+    user.id
+  );
   const defaultQrLink = restaurant
     ? `${process.env.NEXT_PUBLIC_SITE_URL}/m/${restaurant.slug}`
     : "";
@@ -174,7 +183,7 @@ export default async function StudioPage({
             <label htmlFor="s_images" className="mb-1 block text-sm font-medium">
               Pozele (1–3, max 5MB fiecare) *
             </label>
-            <input id="s_images" name="images" type="file" accept="image/*" multiple required className="text-sm" />
+            <ImageUploader id="s_images" name="image_paths" purpose="promo" multiple max={3} required />
           </div>
           <div className="sm:col-span-2">
             <label htmlFor="s_prompt" className="mb-1 block text-sm font-medium">
@@ -530,9 +539,9 @@ export default async function StudioPage({
           />
           <div>
             <label htmlFor="p_photo" className="mb-1 block text-sm font-medium">
-              Poză (opțional, max 3MB)
+              Poză (opțional, JPG/PNG/WebP, max 3MB)
             </label>
-            <input id="p_photo" name="photo" type="file" accept="image/*" className="text-sm" />
+            <ImageUploader id="p_photo" name="photo_path" purpose="poster" />
           </div>
           <button className="rounded-lg bg-emerald-600 py-2.5 font-medium text-white hover:bg-emerald-700 sm:col-span-2">
             Creează afișul
@@ -543,7 +552,7 @@ export default async function StudioPage({
           <div className="mt-6">
             <h3 className="mb-3 text-sm font-semibold text-neutral-500">Afișele tale</h3>
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              {promoPosters.map((poster) => (
+              {promoPosters.map((poster, index) => (
                 <Link
                   key={poster.id}
                   href={`/app/studio/afis/${poster.id}`}
@@ -551,7 +560,7 @@ export default async function StudioPage({
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element -- previzualizare SVG generat */}
                   <img
-                    src={poster.svg_url}
+                    src={posterUrls[index] ?? ""}
                     alt={poster.content.headline ?? "Afiș"}
                     className="aspect-[3/4] w-full bg-neutral-50 object-contain transition group-hover:scale-[1.02]"
                   />

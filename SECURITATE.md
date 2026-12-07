@@ -91,9 +91,38 @@ Codul accepta fișiere de 5 MB, dar limita implicită a unui Server Action e
 1 MB. Fiecare upload de poză, în ambele aplicații, ar fi picat la prima
 încercare a unui client real.
 
-**Reparat parțial — vezi „Rămas de făcut".** `bodySizeLimit` e acum `4mb`, pus
-la plafonul real al platformei: Vercel refuză orice payload de funcție peste
-4,5 MB, deci o valoare mai mare nu ar avea efect.
+**Reparat complet.** Plafonul nu putea fi ridicat — Vercel refuză orice
+payload de funcție peste 4,5 MB, *pe toată cererea*, iar fluxul de video din
+Studio acceptă trei poze. Trei poze de telefon depășesc plafonul chiar
+validate individual, deci limita trebuia ocolită, nu mărită.
+
+Acum browserul urcă direct în Supabase Storage, iar Server Action-ul primește
+doar căi (șiruri scurte):
+
+1. **Serverul emite un bilet.** `requestUploadTicket(purpose, mime)` verifică
+   sesiunea și proprietatea (pentru pozele de meniu: restaurantul trebuie să
+   fie al utilizatorului), apoi generează calea el însuși —
+   `<folder>/<uuid>.<ext>`, cu folderul luat din sesiune și extensia din lista
+   permisă. Clientul primește doar `path` și `token`. **Clientul nu poate
+   alege calea** — asta e proprietatea de securitate centrală a schemei.
+2. **Browserul urcă** cu `uploadToSignedUrl`; tokenul semnat e legat de acea
+   cale, deci nu poate scrie altundeva.
+3. **Serverul verifică ce a ajuns acolo.** Calea primită de la client trebuie
+   să aibă exact forma emisă pentru folderul lui (altfel refuz, fără
+   ștergere — nu știm al cui e obiectul). Apoi dimensiunea reală din
+   metadatele Storage, apoi tipul real din primii octeți (`sniffImageMime`),
+   care trebuie să coincidă și cu extensia din cale și cu `Content-Type`-ul
+   stocat. La orice nepotrivire, obiectul se șterge.
+4. **Orfanii se curăță** pe fiecare cale de refuz (cotă depășită, validare
+   picată, generare eșuată), ca bucket-urile să nu se umple cu fișiere
+   abandonate.
+
+`Content-Type`-ul stocat e declarat de browser, deci nu e de încredere — un
+JPEG servit ca `text/html` de pe o origine publică ar fi XSS. Bucket-urile au
+`allowed_mime_types` (migrația `0009`), dar verificăm și în cod, ca să nu
+depindem doar de configurația bucket-ului. Verificarea e tolerantă la lipsa
+câmpului: `content_type` e opțional în răspunsul Storage, iar o dependență
+dură de el ar bloca orice încărcare dacă API-ul nu îl întoarce.
 
 ### 6. XSS stocat prin JSON-LD (director)
 
@@ -158,31 +187,44 @@ Le notez pentru că e la fel de important ce **nu** trebuia reparat:
 
 ## Rămas de făcut
 
-1. **Upload direct în Storage (blocant real pentru lansare).** Plafonul de
-   4,5 MB al platformei se aplică pe *toată* cererea. Fluxul de video din
-   Studio acceptă 3 poze; trei poze de telefon depășesc plafonul chiar
-   validate individual. Soluția corectă e upload din browser direct în
-   Supabase Storage prin URL semnat, iar Server Action-ul să primească doar
-   căile. Până atunci, utilizatorii cu poze mari vor primi eroare.
-2. **CSP pe bază de nonce.** `script-src` are încă `'unsafe-inline'` și
-   `'unsafe-eval'`, pentru că Next injectează scripturi inline fără nonce.
-   Întărirea se face în `src/proxy.ts`; am lăsat-o separat ca să poată fi
-   testată fără să rupă paginile. Restul directivelor oferă deja protecție
-   reală (`form-action`, `base-uri`, `object-src`, `frame-ancestors`).
-3. **Semnătura nativă fal.ai.** Folosim un secret partajat pe URL-ul de
-   callback. fal semnează webhook-urile și cu ED25519 (verificare prin JWKS) —
-   mai robust, dar secretul partajat închide deja gaura.
-4. **SVG-urile afișelor** sunt servite dintr-un bucket public. Validăm
-   conținutul, dar un bucket separat sau `Content-Disposition` ar fi mai curat.
-5. **Două checkout-uri deschise simultan** pot încă produce două abonamente,
-   dacă niciunul nu s-a finalizat când se deschide al doilea. Fereastra e
-   îngustă și verificarea în Stripe o închide după primul.
-6. **Plăți asincrone** (`checkout.session.async_payment_succeeded`) nu sunt
-   tratate pentru raportul SEO unic. Cardurile funcționează normal.
-7. **`x-forwarded-for`** poate fi falsificat dacă directorul ajunge pe un host
-   fără proxy care îl rescrie. Plafonul global zilnic mărginește oricum costul.
+Din cele șapte puncte lăsate deschise la prima rundă, șase sunt închise
+(upload direct, CSP pe nonce, bucket privat pentru afișe, checkout-uri
+duplicate, plăți asincrone, `x-forwarded-for`). A rămas unul:
 
----
+**Semnătura nativă ED25519 a fal.ai.** Folosim un secret partajat, trimis ca
+parametru în URL-ul de callback și comparat cu `timingSafeEqual`. Funcționează
+și e fail-closed, dar secretul circulă într-un URL — poate ajunge în logurile
+fal, în rapoarte de eroare și la orice intermediar — și dovedește doar că
+apelantul a văzut acel URL o dată.
+
+fal semnează webhook-urile corect, cu ED25519 și chei publice publicate ca
+JWKS. **Nu am implementat verificarea**, pentru că gazdele `fal.ai`,
+`docs.fal.ai` și `rest.fal.ai` sunt blocate de proxy-ul acestui mediu, deci
+schema reală (numele antetelor, forma exactă a mesajului semnat, gazda JWKS)
+nu a putut fi citită din documentația fal. Sursele terțe se contrazic pe gazda
+JWKS. O verificare de semnătură construită pe o ghiceală e **mai rea** decât
+secretul partajat, pentru că arată ca o protecție fără să fie una — așa că am
+lăsat-o deschisă în mod deliberat.
+
+Ca să o închidem e nevoie de acces la documentația fal (sau de secțiunea
+respectivă lipită aici). Implementarea e apoi mică: verificare cu `node:crypto`,
+JWKS cache-uit, fereastră de prospețime pe timestamp, și secretul partajat
+păstrat ca al doilea factor.
+
+### Riscuri reziduale acceptate
+
+- **Decalajul listă-apoi-creează** la checkout e îngustat de cheia de
+  idempotență, nu închis complet; plasa de siguranță reală e regula din
+  webhook (păstrează cel mai vechi abonament, rambursează și anulează restul).
+- **CSP pe paginile statice** păstrează `'unsafe-inline'` pe `script-src`.
+  Vezi explicația în „Cum a fost verificat" — acolo nu există sesiune, deci
+  nu există ce să fure un XSS.
+- **Fallback-ul de IP în director:** dacă gazda nu pune niciun antet de
+  încredere și nimic nu adaugă la `x-forwarded-for`, toți clienții intră în
+  aceeași găleată. Eșuează închis prin plafoanele per-IP și global, dar e
+  grosier.
+- **Afișele SVG** sunt acum într-un bucket privat, servite prin URL semnat cu
+  expirare scurtă.
 
 ## Cum a fost verificat
 
@@ -204,3 +246,20 @@ Le notez pentru că e la fel de important ce **nu** trebuia reparat:
 - **Rezolvarea adreselor:** respingerea celor ~15 forme de adresă internă a
   fost rulată efectiv; cazul `nip.io` depinde de DNS și nu a putut fi probat
   în sandbox.
+- **CSP pe nonce:** nonce-ul se pune doar pe rutele dinamice. Paginile de
+  marketing sunt prerandate static, deci HTML-ul lor e generat la build și
+  tag-urile `<script>` nu pot purta un nonce per cerere — un CSP cu nonce le-ar
+  bloca exact scripturile proprii, sau ar impune renunțarea la prerandare. Pe
+  rutele dinamice (`/app/*`, `/login`, `/register`, `/seo*`, `/m/*`) folosim
+  nonce + `'strict-dynamic'`, adică `'self'` e ignorat și un `<script>` injectat
+  prin XSS nu rulează, pentru că nu poate ghici nonce-ul. Verificat pe build-ul
+  de producție: `/login` primește `script-src 'self' 'nonce-…' 'strict-dynamic'`
+  și 18 tag-uri `<script>` purtând nonce-ul (deci Next îl injectează), `/` primește
+  varianta cu `'unsafe-inline'`, iar `/m/*` primește `frame-ancestors *`. În
+  Chromium: zero violări și zero erori JS pe 9 pagini, plus navigare
+  client-side **între cele două politici** (static → dinamic și invers) și
+  completarea unui formular pe pagina cu nonce — toate fără violări.
+- **Verificarea uploadului:** nu a putut fi probată cu un upload real (nu
+  avem credențiale Supabase live). Logica de validare a căilor și tipurile
+  trec typecheck și lint; validarea pe octeți reutilizează `sniffImageMime`,
+  care a fost testat separat.

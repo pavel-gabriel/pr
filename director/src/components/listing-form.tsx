@@ -1,3 +1,5 @@
+import { ImageUploader } from "@/components/image-uploader";
+import { MAX_LISTING_IMAGES } from "@/lib/upload/shared";
 import type { City, Listing, ListingCategory, ListingTag } from "@/lib/types";
 
 /** Câmpurile comune pentru adăugarea/editarea unei listări. */
@@ -14,6 +16,7 @@ export function ListingFormFields({
   listing?: Listing;
   selectedTagIds?: string[];
 }) {
+  const roomForImages = MAX_LISTING_IMAGES - (listing?.images.length ?? 0);
   const input =
     "w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm focus:border-orange-600 focus:outline-none";
   return (
@@ -175,9 +178,15 @@ export function ListingFormFields({
 
       <div className="sm:col-span-2">
         <label htmlFor="images" className="mb-1 block text-sm font-medium">
-          Poze (până la 8, max 5MB fiecare)
+          Poze (până la {MAX_LISTING_IMAGES}, JPG/PNG/WebP, max 5MB fiecare)
         </label>
-        <input id="images" name="images" type="file" accept="image/*" multiple className="text-sm" />
+        {roomForImages > 0 ? (
+          <ImageUploader id="images" name="image_paths" multiple max={roomForImages} />
+        ) : (
+          <p className="text-sm text-neutral-500">
+            Ai deja {MAX_LISTING_IMAGES} poze. Șterge una ca să poți adăuga altele.
+          </p>
+        )}
       </div>
     </>
   );
