@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { sniffImageMime } from "@/lib/image-type";
 import type { Restaurant } from "@/lib/types";
 
 /** Restaurantul utilizatorului curent (primul — un restaurant per cont în MVP). */
@@ -35,6 +36,16 @@ function slugify(value: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+function detectImageType(
+  buf: Uint8Array
+): { mime: "image/jpeg" | "image/png" | "image/webp"; ext: "jpg" | "png" | "webp" } | null {
+  const mime = sniffImageMime(buf);
+  if (mime === "image/jpeg") return { mime, ext: "jpg" };
+  if (mime === "image/png") return { mime, ext: "png" };
+  if (mime === "image/webp") return { mime, ext: "webp" };
+  return null;
+}
+
 async function uploadImage(
   file: File,
   restaurantId: string
@@ -43,12 +54,18 @@ async function uploadImage(
   if (file.size > 5 * 1024 * 1024) {
     throw new Error("Imaginea depășește 5MB.");
   }
+  // Extensia și content-type vin dintr-o listă permisă, stabilită după
+  // conținutul real al fișierului — nu din File.name / File.type.
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const detected = detectImageType(bytes);
+  if (!detected) {
+    throw new Error("Imaginea trebuie să fie JPG, PNG sau WebP.");
+  }
   const supabase = await createClient();
-  const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
-  const path = `${restaurantId}/${crypto.randomUUID()}.${ext}`;
+  const path = `${restaurantId}/${crypto.randomUUID()}.${detected.ext}`;
   const { error } = await supabase.storage
     .from("menu-images")
-    .upload(path, file, { contentType: file.type || "image/jpeg" });
+    .upload(path, bytes, { contentType: detected.mime });
   if (error) throw new Error(`Upload eșuat: ${error.message}`);
   const { data } = supabase.storage.from("menu-images").getPublicUrl(path);
   return data.publicUrl;

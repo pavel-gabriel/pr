@@ -6,6 +6,7 @@ import Stripe from "stripe";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { slugify } from "@/lib/types";
+import { safeWebUrl } from "@/lib/safe";
 
 async function requireUser() {
   const supabase = await createClient();
@@ -55,9 +56,24 @@ function listingFieldsFrom(formData: FormData) {
   };
 }
 
+/** Linkurile externe acceptă doar http/https; întoarce mesajul de eroare sau null. */
+function validateOutboundUrls(fields: ReturnType<typeof listingFieldsFrom>): string | null {
+  if (fields.website && !safeWebUrl(fields.website)) {
+    return "Site-ul trebuie să înceapă cu http:// sau https://.";
+  }
+  if (fields.google_maps_url && !safeWebUrl(fields.google_maps_url)) {
+    return "Linkul Google Maps trebuie să înceapă cu http:// sau https://.";
+  }
+  return null;
+}
+
 export async function createListing(formData: FormData) {
   const user = await requireUser();
   const fields = listingFieldsFrom(formData);
+  const urlError = validateOutboundUrls(fields);
+  if (urlError) redirect(`/cont/adauga?error=${encodeURIComponent(urlError)}`);
+  fields.website = safeWebUrl(fields.website);
+  fields.google_maps_url = safeWebUrl(fields.google_maps_url);
   const categoryId = String(formData.get("category_id") ?? "");
   const cityId = String(formData.get("city_id") ?? "");
   if (!fields.name || !categoryId || !cityId) {
@@ -119,6 +135,10 @@ export async function updateListing(formData: FormData) {
   if (!listing || listing.owner_id !== user.id) redirect("/cont");
 
   const fields = listingFieldsFrom(formData);
+  const urlError = validateOutboundUrls(fields);
+  if (urlError) redirect(`/cont/editare/${id}?error=${encodeURIComponent(urlError)}`);
+  fields.website = safeWebUrl(fields.website);
+  fields.google_maps_url = safeWebUrl(fields.google_maps_url);
   if (!fields.name) redirect(`/cont/editare/${id}?error=${encodeURIComponent("Numele este obligatoriu.")}`);
 
   const newImages = await uploadImages(

@@ -6,9 +6,25 @@ on:
   pull_request:
 
 jobs:
+  # Gardă pe migrații: nume, SQL distructiv, modificări retroactive.
+  # Rulează separat și rapid, ca să picăm înainte de build-urile lungi.
+  migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Avem nevoie de istoric ca să comparăm cu baza PR-ului.
+          fetch-depth: 0
+
+      - name: Verifică migrațiile
+        run: |
+          base="${{ github.event_name == 'pull_request' && format('origin/{0}', github.event.pull_request.base.ref) || '' }}"
+          bash .github/scripts/check-migrations.sh "$base"
+
   lint-and-build:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         # Cele două aplicații: platforma (rădăcina) și directorul local
         workdir: [".", "director"]
@@ -27,6 +43,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Typecheck
+        run: npx tsc --noEmit
+
       - name: Lint
         run: npm run lint
 
@@ -37,3 +56,25 @@ jobs:
           NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
           NEXT_PUBLIC_SUPABASE_ANON_KEY: placeholder
           NEXT_PUBLIC_SITE_URL: http://localhost:3000
+
+  # Build-ul trebuie să treacă și fără nicio variabilă de mediu: altfel
+  # prerender-ul paginilor statice cade în producție la primul deploy curat.
+  build-fara-env:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        workdir: [".", "director"]
+    defaults:
+      run:
+        working-directory: ${{ matrix.workdir }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ matrix.workdir }}/package-lock.json
+      - run: npm ci
+      - name: Build fără variabile de mediu
+        run: npm run build

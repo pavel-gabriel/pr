@@ -4,6 +4,33 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 
+/**
+ * Acceptă doar căi interne către zonele aplicației. Respinge URL-uri
+ * absolute, „//host”, „/\\host”, caractere de control și orice în afara
+ * prefixelor cunoscute (previne open redirect).
+ */
+function safeNextPath(value: string): string {
+  const fallback = "/app";
+  if (!value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) {
+    return fallback;
+  }
+  // caractere de control / backslash / spații — browserele le normalizează
+  if (/[\\\u0000-\u001f\u007f\s]/.test(value)) return fallback;
+  let parsed: URL;
+  try {
+    // Dacă rezolvarea față de o origine fictivă schimbă originea, nu e cale internă.
+    parsed = new URL(value, "http://intern.invalid");
+  } catch {
+    return fallback;
+  }
+  if (parsed.origin !== "http://intern.invalid") return fallback;
+  const allowed = ["/app", "/seo"];
+  const ok = allowed.some(
+    (p) => parsed.pathname === p || parsed.pathname.startsWith(`${p}/`)
+  );
+  return ok ? `${parsed.pathname}${parsed.search}${parsed.hash}` : fallback;
+}
+
 export async function login(formData: FormData) {
   const supabase = await createClient();
   const email = String(formData.get("email") ?? "").trim();
@@ -16,7 +43,7 @@ export async function login(formData: FormData) {
   }
 
   revalidatePath("/", "layout");
-  redirect(next.startsWith("/") ? next : "/app");
+  redirect(safeNextPath(next));
 }
 
 export async function register(formData: FormData) {

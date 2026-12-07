@@ -1,11 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createAdminClient } from "@/lib/supabase/admin";
-import {
-  generateMonitorReport,
-  type SeoMonitor,
-  type SeoReport,
-} from "@/lib/seo/monitor";
+import type { SeoMonitor, SeoReport } from "@/lib/seo/monitor";
 
 export const metadata = { title: "Monitorizare SEO" };
 
@@ -47,25 +43,14 @@ export default async function MonitorPage({
   const monitor = data as SeoMonitor | null;
   if (!monitor) notFound();
 
-  // Prima vizită după plată: generăm raportul inițial pe loc (durează
-  // ~20-30s — același model ca auditul gratuit).
-  let { data: reportRows } = await admin
+  // Pagina doar CITEȘTE: raportul inițial se generează din webhook-ul Stripe
+  // la confirmarea plății (sau din cron), nu la randare — altfel două taburi,
+  // un crawler sau un prefetch ar declanșa rapoarte (și costuri) duplicate.
+  const { data: reportRows } = await admin
     .from("seo_reports")
     .select("*")
     .eq("monitor_id", monitor.id)
     .order("created_at", { ascending: false });
-  if (monitor.status === "active" && (reportRows ?? []).length === 0) {
-    try {
-      await generateMonitorReport(monitor);
-      ({ data: reportRows } = await admin
-        .from("seo_reports")
-        .select("*")
-        .eq("monitor_id", monitor.id)
-        .order("created_at", { ascending: false }));
-    } catch {
-      // raportul poate fi reîncercat de cron / următoarea vizită
-    }
-  }
   const reports = (reportRows ?? []) as SeoReport[];
 
   const statusLabel: Record<SeoMonitor["status"], string> = {
@@ -91,8 +76,9 @@ export default async function MonitorPage({
       <div className="mx-auto max-w-4xl px-4 pt-10">
         {platit && (
           <p className="mb-4 rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-            ✅ Plata a fost confirmată — mulțumim! Primul raport se generează
-            mai jos (durează ~30 de secunde; reîncarcă pagina dacă nu apare).
+            ✅ Plata a fost confirmată — mulțumim! Primul raport se
+            generează acum, în fundal (durează ~30 de secunde; reîncarcă
+            pagina dacă nu apare încă).
           </p>
         )}
         {deja && (
@@ -145,7 +131,7 @@ export default async function MonitorPage({
             <p className="text-sm text-neutral-500">
               Încă nu există rapoarte.{" "}
               {monitor.status === "active"
-                ? "Primul se generează la prima vizită a acestei pagini — reîncarcă în ~30 de secunde."
+                ? "Primul se generează automat după confirmarea plății — reîncarcă pagina în ~30 de secunde."
                 : ""}
             </p>
           ) : (

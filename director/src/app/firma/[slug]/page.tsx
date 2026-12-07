@@ -6,6 +6,12 @@ import { getListingBySlug } from "@/lib/queries";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { GoogleRating } from "@/components/listing-card";
 import { siteUrl } from "@/lib/types";
+import {
+  OUTBOUND_LINK_PROPS,
+  jsonLdString,
+  safeTelHref,
+  safeWebUrl,
+} from "@/lib/safe";
 import { claimListing } from "../actions";
 
 export async function generateMetadata({
@@ -46,6 +52,11 @@ export default async function ListingPage({
     // statistica nu blochează pagina
   }
 
+  // Valori de ieșire validate la randare (rândurile vechi pot conține scheme periculoase).
+  const websiteHref = safeWebUrl(listing.website);
+  const mapsHref = safeWebUrl(listing.google_maps_url);
+  const telHref = safeTelHref(listing.phone);
+
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": listing.category.slug === "restaurante" ? "Restaurant" : "LocalBusiness",
@@ -62,6 +73,7 @@ export default async function ListingPage({
       : undefined,
     telephone: listing.phone ?? undefined,
     url: `${siteUrl()}/firma/${listing.slug}`,
+    sameAs: websiteHref ? [websiteHref] : undefined,
     ...(listing.google_rating
       ? {
           aggregateRating: {
@@ -77,7 +89,7 @@ export default async function ListingPage({
     <main className="mx-auto max-w-4xl px-4 py-10">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        dangerouslySetInnerHTML={{ __html: jsonLdString(jsonLd) }}
       />
 
       <nav className="text-sm text-neutral-500">
@@ -113,11 +125,10 @@ export default async function ListingPage({
             rating={listing.google_rating}
             count={listing.google_rating_count}
           />
-          {listing.google_maps_url && (
+          {mapsHref && (
             <a
-              href={listing.google_maps_url}
-              target="_blank"
-              rel="noopener noreferrer"
+              href={mapsHref}
+              {...OUTBOUND_LINK_PROPS}
               className="block text-sm text-orange-700 underline"
             >
               Vezi recenziile pe Google →
@@ -192,21 +203,24 @@ export default async function ListingPage({
         {listing.phone && (
           <p className="text-sm">
             📞{" "}
-            <a href={`tel:${listing.phone}`} className="text-orange-700 underline">
-              {listing.phone}
-            </a>
+            {telHref ? (
+              <a href={telHref} className="text-orange-700 underline">
+                {listing.phone}
+              </a>
+            ) : (
+              listing.phone
+            )}
           </p>
         )}
-        {listing.website && (
+        {websiteHref && (
           <p className="text-sm">
             🌐{" "}
             <a
-              href={listing.website}
-              target="_blank"
-              rel="noopener noreferrer"
+              href={websiteHref}
+              {...OUTBOUND_LINK_PROPS}
               className="text-orange-700 underline"
             >
-              {listing.website.replace(/^https?:\/\//, "")}
+              {websiteHref.replace(/^https?:\/\//, "")}
             </a>
           </p>
         )}

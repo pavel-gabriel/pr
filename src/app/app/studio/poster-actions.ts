@@ -12,8 +12,9 @@ import {
   type PosterFormat,
   type PosterStyle,
 } from "@/lib/poster";
+import { sniffImageMime } from "@/lib/image-type";
 import { generatePosterCopy, isTextAiConfigured } from "@/lib/ai";
-import { checkTextQuota } from "./actions";
+import { reserveTextQuota, commitTextUse, releaseTextUse } from "./actions";
 
 export async function createPoster(formData: FormData) {
   const supabase = await createClient();
@@ -26,7 +27,8 @@ export async function createPoster(formData: FormData) {
   const styleRaw = String(formData.get("style") ?? "bold");
   const format: PosterFormat = formatRaw in POSTER_FORMATS ? (formatRaw as PosterFormat) : "a4";
   const style: PosterStyle = styleRaw in POSTER_STYLES ? (styleRaw as PosterStyle) : "bold";
-  const brandColor = String(formData.get("brand_color") || "#059669");
+  const brandColorRaw = String(formData.get("brand_color") || "#059669");
+  const brandColor = /^#[0-9a-fA-F]{6}$/.test(brandColorRaw) ? brandColorRaw : "#059669";
 
   const businessName = String(formData.get("business_name") ?? "").trim();
   let headline = String(formData.get("headline") ?? "").trim();
@@ -48,25 +50,28 @@ export async function createPoster(formData: FormData) {
       );
     }
     // Textele de afiș generate cu AI intră în aceeași logică de cote
-    // (prima încercare gratuită, apoi plan plătit).
-    await checkTextQuota(user.id, "anunt");
+    // (prima încercare gratuită, apoi plan plătit). Rezervarea e atomică:
+    // rândul se inserează înainte de apelul AI, apoi se numără — altfel
+    // cereri paralele treceau toate pe lângă aceeași cotă.
+    const reservationId = await reserveTextQuota("anunt");
+    let copy: Awaited<ReturnType<typeof generatePosterCopy>> | null = null;
+    let generationError: string | null = null;
     try {
-      const copy = await generatePosterCopy(businessName, brief);
-      headline = copy.headline;
-      subtitle = subtitle || copy.subtitle;
-      cta = cta || copy.cta;
-      const adminCopy = createAdminClient();
-      await adminCopy.from("promo_texts").insert({
-        owner_id: user.id,
-        kind: "anunt",
-        input: { businessName, brief },
-        result: copy,
-      });
+      copy = await generatePosterCopy(businessName, brief);
     } catch (e) {
-      redirect(
-        `/app/studio?error=${encodeURIComponent(e instanceof Error ? e.message : "Generarea textelor a eșuat.")}#afise`
-      );
+      generationError =
+        e instanceof Error ? e.message : "Generarea textelor a eșuat.";
     }
+    if (!copy) {
+      // Eliberăm rezervarea în afara try-ului: un redirect aruncă o excepție
+      // pe care un catch ar înghiți-o.
+      await releaseTextUse(reservationId);
+      redirect(`/app/studio?error=${encodeURIComponent(generationError!)}#afise`);
+    }
+    headline = copy.headline;
+    subtitle = subtitle || copy.subtitle;
+    cta = cta || copy.cta;
+    await commitTextUse(reservationId, { businessName, brief }, copy);
   }
   if (!headline) {
     redirect(
@@ -82,7 +87,13 @@ export async function createPoster(formData: FormData) {
       redirect(`/app/studio?error=${encodeURIComponent("Poza afișului trebuie să aibă maximum 3MB.")}#afise`);
     }
     const buffer = Buffer.from(await photo.arrayBuffer());
-    const mime = photo.type || "image/jpeg";
+    // Tipul se stabilește din conținutul real (nu din File.type / numele fișierului).
+    const mime = sniffImageMime(buffer);
+    if (!mime) {
+      redirect(
+        `/app/studio?error=${encodeURIComponent("Poza afișului trebuie să fie JPG, PNG sau WebP.")}#afise`
+      );
+    }
     photoDataUri = `data:${mime};base64,${buffer.toString("base64")}`;
   }
 

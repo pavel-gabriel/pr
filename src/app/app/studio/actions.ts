@@ -24,6 +24,8 @@ import {
 } from "@/lib/ai";
 import { findOccasion } from "@/lib/occasions";
 import { getOwnedRestaurant } from "../actions";
+import { videosUsedThisMonth } from "../video/actions";
+import { sniffImageMime, type PhotoMime } from "@/lib/image-type";
 
 async function requireUser() {
   const supabase = await createClient();
@@ -40,41 +42,20 @@ async function currentPlan(): Promise<Plan> {
   return restaurant?.plan ?? "trial";
 }
 
+/** Începutul lunii de facturare curente (calendaristică, UTC — ca la video). */
 function monthStart(): string {
   const d = new Date();
-  return new Date(d.getFullYear(), d.getMonth(), 1).toISOString();
-}
-
-/** Generările video din luna curentă: meniu (video_jobs) + studio (promo_videos). */
-async function videosUsedThisMonth(userId: string): Promise<number> {
-  const admin = createAdminClient();
-  const restaurant = await getOwnedRestaurant();
-  const [{ count: promoCount }, { count: menuCount }] = await Promise.all([
-    admin
-      .from("promo_videos")
-      .select("id", { count: "exact", head: true })
-      .eq("owner_id", userId)
-      .neq("status", "failed")
-      .gte("created_at", monthStart()),
-    restaurant
-      ? admin
-          .from("video_jobs")
-          .select("id", { count: "exact", head: true })
-          .eq("restaurant_id", restaurant.id)
-          .neq("status", "failed")
-          .gte("created_at", monthStart())
-      : Promise.resolve({ count: 0 }),
-  ]);
-  return (promoCount ?? 0) + (menuCount ?? 0);
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)).toISOString();
 }
 
 async function textsUsedThisMonth(userId: string): Promise<number> {
   const admin = createAdminClient();
-  const { count } = await admin
+  const { count, error } = await admin
     .from("promo_texts")
     .select("id", { count: "exact", head: true })
     .eq("owner_id", userId)
     .gte("created_at", monthStart());
+  if (error) throw new Error("Nu am putut calcula generările de text folosite.");
   return count ?? 0;
 }
 
@@ -90,41 +71,170 @@ const TOOL_LABELS: Record<string, string> = {
   anunt: "de texte pentru afișe",
 };
 
-/**
- * Cota de texte: pe planul gratuit (trial), fiecare unealtă are o singură
- * încercare — pe viață, nu pe lună. Planurile plătite au cote lunare.
- */
-export async function checkTextQuota(userId: string, kind: string) {
-  const plan = await currentPlan();
-  const admin = createAdminClient();
+function studioError(message: string): never {
+  redirect(`/app/studio?error=${encodeURIComponent(message)}`);
+}
 
+/** Mesajul de refuz când cota de text e depășită, după plan. */
+function textQuotaMessage(plan: Plan, kind: string): string {
   if (plan === "trial") {
-    const { count } = await admin
+    return `Încercarea gratuită ${TOOL_LABELS[kind] ?? "a acestei unelte"} a fost folosită — pentru generări nelimitate lunar, activează planul Start sau Pro din contul tău.`;
+  }
+  return `Ai folosit toate cele ${PLANS[plan].textsPerMonth} generări de text din planul ${PLANS[plan].name} luna aceasta.`;
+}
+
+/**
+ * Numără utilizările de text relevante pentru plan: pe trial, per unealtă și
+ * pe viață; pe planurile plătite, tot ce s-a generat luna aceasta.
+ */
+async function textUsesForPlan(userId: string, plan: Plan, kind: string): Promise<number> {
+  if (plan === "trial") {
+    const admin = createAdminClient();
+    const { count, error } = await admin
       .from("promo_texts")
       .select("id", { count: "exact", head: true })
       .eq("owner_id", userId)
       .eq("kind", kind);
-    if ((count ?? 0) >= 1) {
-      redirect(
-        `/app/studio?error=${encodeURIComponent(`Încercarea gratuită ${TOOL_LABELS[kind] ?? "a acestei unelte"} a fost folosită — pentru generări nelimitate lunar, activează planul Start sau Pro din contul tău.`)}`
-      );
-    }
-    return;
+    if (error) throw new Error("Nu am putut verifica cota.");
+    return count ?? 0;
+  }
+  return textsUsedThisMonth(userId);
+}
+
+function textAllowance(plan: Plan): number {
+  return plan === "trial" ? 1 : PLANS[plan].textsPerMonth;
+}
+
+/**
+ * Rezervă ATOMIC o utilizare de text. Inserăm întâi un rând-rezervare
+ * (cu serviciul admin), apoi numărăm utilizările (rezervarea proprie
+ * inclusă): dintre cererile paralele, cea care comite ultima vede toate
+ * celelalte, deci cel mult `allowance` cereri trec — SELECT-ul și INSERT-ul
+ * nu mai sunt separate de o fereastră în care toate văd același număr.
+ * Dacă s-a depășit cota, rezervarea se șterge și cererea e refuzată.
+ *
+ * Returnează id-ul rezervării: apelantul o completează cu
+ * `commitTextUse` după generare sau o eliberează cu `releaseTextUse` dacă
+ * generarea eșuează. Utilizatorul vine din sesiune, nu din argumente.
+ */
+export async function reserveTextQuota(kind: string): Promise<string> {
+  const user = await requireUser();
+  const plan = await currentPlan();
+  const admin = createAdminClient();
+
+  const { data: row, error: insertError } = await admin
+    .from("promo_texts")
+    .insert({ owner_id: user.id, kind, input: {}, result: {} })
+    .select("id")
+    .single();
+  if (insertError || !row) {
+    studioError("Nu am putut porni generarea. Încearcă din nou.");
   }
 
-  const used = await textsUsedThisMonth(userId);
-  if (used >= PLANS[plan].textsPerMonth) {
-    redirect(
-      `/app/studio?error=${encodeURIComponent(`Ai folosit toate cele ${PLANS[plan].textsPerMonth} generări de text din planul ${PLANS[plan].name} luna aceasta.`)}`
+  let used: number | null = null;
+  try {
+    used = await textUsesForPlan(user.id, plan, kind);
+  } catch {
+    used = null;
+  }
+  if (used === null || used > textAllowance(plan)) {
+    await releaseTextUse(row.id);
+    studioError(
+      used === null
+        ? "Nu am putut verifica cota de generări. Încearcă din nou."
+        : textQuotaMessage(plan, kind)
     );
   }
+  return row.id;
+}
+
+/** Completează rezervarea cu datele și rezultatul generat. */
+export async function commitTextUse(
+  reservationId: string,
+  input: Record<string, unknown>,
+  result: unknown
+): Promise<void> {
+  const user = await requireUser();
+  const admin = createAdminClient();
+  const { error } = await admin
+    .from("promo_texts")
+    .update({ input, result: result as Record<string, unknown> })
+    .eq("id", reservationId)
+    .eq("owner_id", user.id);
+  if (error) {
+    // Rezultatul nu s-a putut salva: eliberăm rezervarea, ca să nu consume cota.
+    await releaseTextUse(reservationId);
+    studioError("Textul a fost generat, dar nu am putut salva rezultatul. Încearcă din nou.");
+  }
+}
+
+/** Anulează o rezervare (generare eșuată) — nu consumă din cotă. */
+export async function releaseTextUse(reservationId: string): Promise<void> {
+  const user = await requireUser();
+  const admin = createAdminClient();
+  const { error } = await admin
+    .from("promo_texts")
+    .delete()
+    .eq("id", reservationId)
+    .eq("owner_id", user.id);
+  if (error) {
+    console.error("Nu am putut elibera rezervarea de cotă", reservationId, error.message);
+  }
+}
+
+/**
+ * Verificare de cotă FĂRĂ rezervare (compatibilitate: o folosește
+ * poster-actions.ts). Nu e atomică — noile apeluri trebuie să folosească
+ * `reserveTextQuota` + `commitTextUse`/`releaseTextUse`. Utilizatorul se ia
+ * din sesiune; argumentul `userId` e ignorat ca să nu poată fi falsificat.
+ */
+export async function checkTextQuota(userId: string, kind: string) {
+  void userId;
+  const user = await requireUser();
+  const plan = await currentPlan();
+  let used: number;
+  try {
+    used = await textUsesForPlan(user.id, plan, kind);
+  } catch {
+    studioError("Nu am putut verifica cota de generări. Încearcă din nou.");
+  }
+  if (used >= textAllowance(plan)) {
+    studioError(textQuotaMessage(plan, kind));
+  }
+}
+
+/**
+ * Rulează o unealtă de text cu cota rezervată atomic: rezervă, generează,
+ * salvează. Eșecul generării eliberează rezervarea. (Fără redirect în
+ * try — NEXT_REDIRECT ar fi prins de catch.)
+ */
+async function runTextTool(
+  kind: string,
+  input: Record<string, unknown>,
+  generate: () => Promise<unknown>
+): Promise<never> {
+  const reservationId = await reserveTextQuota(kind);
+  let result: unknown;
+  let failure: string | null = null;
+  try {
+    result = await generate();
+  } catch (e) {
+    failure = e instanceof Error ? e.message : "Generarea a eșuat.";
+  }
+  if (failure !== null) {
+    await releaseTextUse(reservationId);
+    studioError(failure);
+  }
+  await commitTextUse(reservationId, input, result);
+  revalidatePath("/app/studio");
+  redirect("/app/studio?ok=1");
 }
 
 export async function getStudioUsage() {
   const user = await requireUser();
   const plan = await currentPlan();
   const [videosUsed, textsUsed] = await Promise.all([
-    videosUsedThisMonth(user.id),
+    videosUsedThisMonth(),
     textsUsedThisMonth(user.id),
   ]);
   return {
@@ -154,90 +264,165 @@ export async function generateStudioVideo(formData: FormData) {
   const aspectRatio =
     String(formData.get("aspect_ratio")) === "9:16" ? "9:16" : "16:9";
 
-  const plan = await currentPlan();
-  if (plan === "trial") {
-    // Freemium: primul clip promoțional e gratuit, restul cer plan plătit.
-    const adminQuota = createAdminClient();
-    const { count } = await adminQuota
-      .from("promo_videos")
-      .select("id", { count: "exact", head: true })
-      .eq("owner_id", user.id)
-      .neq("status", "failed");
-    if ((count ?? 0) >= 1) {
-      redirect(
-        `/app/studio?error=${encodeURIComponent("Primul clip promoțional e gratuit — pentru mai multe, activează planul Start sau Pro din contul tău.")}`
-      );
-    }
-  } else {
-    const used = await videosUsedThisMonth(user.id);
-    if (used >= PLANS[plan].videosPerMonth) {
-      redirect(
-        `/app/studio?error=${encodeURIComponent(`Ai folosit toate cele ${PLANS[plan].videosPerMonth} generări video din planul ${PLANS[plan].name} luna aceasta.`)}`
-      );
-    }
-  }
-
-  // Upload-ul pozelor sursă (prima poză e cadrul de pornire al clipului).
-  const admin = createAdminClient();
   const files = formData
     .getAll("images")
     .filter((f): f is File => f instanceof File && f.size > 0)
     .slice(0, 3);
   if (files.length === 0) {
-    redirect(`/app/studio?error=${encodeURIComponent("Încarcă cel puțin o poză.")}`);
+    studioError("Încarcă cel puțin o poză.");
   }
-
-  const imageUrls: string[] = [];
+  // Tipul real se citește din primii octeți: File.type și File.name vin de la
+  // client, deci un fișier HTML/SVG putea fi stocat ca „.jpg" într-un bucket
+  // public și servit ca atare.
+  const checked: { file: File; mime: PhotoMime }[] = [];
   for (const file of files) {
     if (file.size > 5 * 1024 * 1024) {
-      redirect(`/app/studio?error=${encodeURIComponent("Pozele trebuie să aibă maximum 5MB.")}`);
+      studioError("Pozele trebuie să aibă maximum 5MB.");
     }
-    const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
-    const path = `${user.id}/${crypto.randomUUID()}.${ext}`;
-    const { error } = await admin.storage
-      .from("promo-images")
-      .upload(path, file, { contentType: file.type || "image/jpeg" });
-    if (error) {
-      redirect(`/app/studio?error=${encodeURIComponent(`Upload eșuat: ${error.message}`)}`);
+    const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    const mime = sniffImageMime(head);
+    if (!mime) {
+      studioError("Pozele trebuie să fie JPG, PNG sau WebP.");
     }
-    imageUrls.push(admin.storage.from("promo-images").getPublicUrl(path).data.publicUrl);
+    checked.push({ file, mime: mime! });
   }
 
+  const plan = await currentPlan();
+  const admin = createAdminClient();
+
+  // Cota se rezervă ATOMIC, înainte de upload și de apelul fal.ai: inserăm
+  // jobul, apoi numărăm (jobul propriu inclus). Dintre cererile paralele,
+  // cea care comite ultima le vede pe toate, deci nu trec mai multe decât
+  // permite planul. La depășire jobul rezervat se șterge.
   const { data: job, error: insertError } = await admin
     .from("promo_videos")
     .insert({
       owner_id: user.id,
       kind,
-      source_image_urls: imageUrls,
       prompt: customPrompt || null,
       aspect_ratio: aspectRatio,
     })
     .select("id")
     .single();
   if (insertError || !job) {
-    redirect(`/app/studio?error=${encodeURIComponent("Nu am putut crea jobul.")}`);
+    studioError("Nu am putut crea jobul. Încearcă din nou.");
   }
 
+  /** Eliberează rezervarea: ștergere, iar dacă eșuează, marcare „failed”. */
+  async function releaseJob(reason: string) {
+    const { error } = await admin.from("promo_videos").delete().eq("id", job!.id);
+    if (error) {
+      await admin
+        .from("promo_videos")
+        .update({ status: "failed", error: reason })
+        .eq("id", job!.id);
+    }
+  }
+
+  let quotaMessage: string | null = null;
   try {
-    const requestId = await submitVideoJob({
+    if (plan === "trial") {
+      // Freemium: primul clip promoțional e gratuit, restul cer plan plătit.
+      const { count, error } = await admin
+        .from("promo_videos")
+        .select("id", { count: "exact", head: true })
+        .eq("owner_id", user.id)
+        .neq("status", "failed");
+      if (error) throw error;
+      if ((count ?? 0) > 1) {
+        quotaMessage =
+          "Primul clip promoțional e gratuit — pentru mai multe, activează planul Start sau Pro din contul tău.";
+      }
+    }
+    if (!quotaMessage) {
+      // Cota lunară unificată (meniu + Studio), identică pentru ambele intrări.
+      const used = await videosUsedThisMonth();
+      if (used > PLANS[plan].videosPerMonth) {
+        quotaMessage = `Ai folosit toate cele ${PLANS[plan].videosPerMonth} generări video din planul ${PLANS[plan].name} luna aceasta.`;
+      }
+    }
+  } catch {
+    quotaMessage = "Nu am putut verifica cota de generări. Încearcă din nou.";
+  }
+  if (quotaMessage) {
+    await releaseJob("Cotă depășită");
+    studioError(quotaMessage);
+  }
+
+  // Upload-ul pozelor sursă (prima poză e cadrul de pornire al clipului).
+  const imageUrls: string[] = [];
+  let uploadFailure: string | null = null;
+  for (const { file, mime } of checked) {
+    // Extensia și content-type-ul derivă din tipul detectat, nu din client.
+    const ext = mime === "image/jpeg" ? "jpg" : mime === "image/png" ? "png" : "webp";
+    const path = `${user.id}/${crypto.randomUUID()}.${ext}`;
+    const { error } = await admin.storage
+      .from("promo-images")
+      .upload(path, file, { contentType: mime });
+    if (error) {
+      uploadFailure = `Upload eșuat: ${error.message}`;
+      break;
+    }
+    imageUrls.push(admin.storage.from("promo-images").getPublicUrl(path).data.publicUrl);
+  }
+  if (uploadFailure) {
+    await releaseJob("Upload eșuat");
+    studioError(uploadFailure);
+  }
+
+  const { error: urlsError } = await admin
+    .from("promo_videos")
+    .update({ source_image_urls: imageUrls })
+    .eq("id", job.id);
+  if (urlsError) {
+    await releaseJob("Salvarea pozelor a eșuat");
+    studioError("Nu am putut salva pozele. Încearcă din nou.");
+  }
+
+  let requestId: string | null = null;
+  let submitError: string | null = null;
+  try {
+    requestId = await submitVideoJob({
       imageUrl: imageUrls[0],
       prompt: customPrompt || preset.prompt,
       aspectRatio,
     });
-    await admin
+  } catch (e) {
+    submitError = e instanceof Error ? e.message : "Trimiterea către fal.ai a eșuat";
+  }
+
+  if (!requestId) {
+    const { error: failError } = await admin
+      .from("promo_videos")
+      .update({ status: "failed", error: submitError ?? "Trimiterea către fal.ai a eșuat" })
+      .eq("id", job.id);
+    if (failError) {
+      await admin.from("promo_videos").delete().eq("id", job.id);
+    }
+    studioError("Trimiterea către fal.ai a eșuat — verifică cheia FAL_KEY.");
+  }
+
+  // Clipul a plecat deja către fal.ai (se facturează): fără request_id salvat,
+  // webhook-ul nu mai poate lega rezultatul de job.
+  let saveError = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { error } = await admin
       .from("promo_videos")
       .update({ provider_request_id: requestId, status: "processing" })
       .eq("id", job.id);
-  } catch (e) {
+    saveError = error;
+    if (!error) break;
+  }
+  if (saveError) {
     await admin
       .from("promo_videos")
       .update({
         status: "failed",
-        error: e instanceof Error ? e.message : "Trimiterea către fal.ai a eșuat",
+        error: `Nu s-a putut salva request-ul fal.ai ${requestId}: ${saveError.message}`,
       })
       .eq("id", job.id);
-    redirect(
-      `/app/studio?error=${encodeURIComponent("Trimiterea către fal.ai a eșuat — verifică cheia FAL_KEY.")}`
+    studioError(
+      "Clipul a fost trimis, dar nu am putut salva jobul. Nu ți s-a consumat din cotă — încearcă din nou sau scrie-ne dacă problema persistă."
     );
   }
 
@@ -293,13 +478,12 @@ export async function refreshStudioJob(formData: FormData) {
 // ── Texte de promovare ────────────────────────────────────────────────────
 
 export async function generatePostAction(formData: FormData) {
-  const user = await requireUser();
+  await requireUser();
   if (!isTextAiConfigured()) {
     redirect(
       `/app/studio?error=${encodeURIComponent("Generarea de texte nu este configurată încă (lipsește cheia Anthropic).")}`
     );
   }
-  await checkTextQuota(user.id, "postare");
 
   const input = {
     businessName: String(formData.get("business_name") ?? "").trim(),
@@ -314,31 +498,14 @@ export async function generatePostAction(formData: FormData) {
     );
   }
 
-  try {
-    const result = await generatePromoPost(input);
-    const admin = createAdminClient();
-    await admin.from("promo_texts").insert({
-      owner_id: user.id,
-      kind: "postare",
-      input,
-      result,
-    });
-  } catch (e) {
-    redirect(
-      `/app/studio?error=${encodeURIComponent(e instanceof Error ? e.message : "Generarea a eșuat.")}`
-    );
-  }
-
-  revalidatePath("/app/studio");
-  redirect("/app/studio?ok=1");
+  await runTextTool("postare", input, () => generatePromoPost(input));
 }
 
 export async function calendarAction(formData: FormData) {
-  const user = await requireUser();
+  await requireUser();
   if (!isTextAiConfigured()) {
     redirect(`/app/studio?error=${encodeURIComponent("Generarea de texte nu este configurată încă (lipsește cheia Anthropic).")}`);
   }
-  await checkTextQuota(user.id, "calendar");
 
   const monthNames = [
     "ianuarie", "februarie", "martie", "aprilie", "mai", "iunie",
@@ -355,29 +522,14 @@ export async function calendarAction(formData: FormData) {
     redirect(`/app/studio?error=${encodeURIComponent("Numele afacerii este obligatoriu.")}`);
   }
 
-  try {
-    const result = await generateContentCalendar(input);
-    const admin = createAdminClient();
-    await admin.from("promo_texts").insert({
-      owner_id: user.id,
-      kind: "calendar",
-      input,
-      result,
-    });
-  } catch (e) {
-    redirect(`/app/studio?error=${encodeURIComponent(e instanceof Error ? e.message : "Generarea a eșuat.")}`);
-  }
-
-  revalidatePath("/app/studio");
-  redirect("/app/studio?ok=1");
+  await runTextTool("calendar", input, () => generateContentCalendar(input));
 }
 
 export async function adaptAction(formData: FormData) {
-  const user = await requireUser();
+  await requireUser();
   if (!isTextAiConfigured()) {
     redirect(`/app/studio?error=${encodeURIComponent("Generarea de texte nu este configurată încă (lipsește cheia Anthropic).")}`);
   }
-  await checkTextQuota(user.id, "adaptare");
 
   const input = {
     businessName: String(formData.get("business_name") ?? "").trim(),
@@ -388,29 +540,14 @@ export async function adaptAction(formData: FormData) {
     redirect(`/app/studio?error=${encodeURIComponent("Numele afacerii și textul sunt obligatorii.")}`);
   }
 
-  try {
-    const result = await adaptContent(input);
-    const admin = createAdminClient();
-    await admin.from("promo_texts").insert({
-      owner_id: user.id,
-      kind: "adaptare",
-      input,
-      result,
-    });
-  } catch (e) {
-    redirect(`/app/studio?error=${encodeURIComponent(e instanceof Error ? e.message : "Generarea a eșuat.")}`);
-  }
-
-  revalidatePath("/app/studio");
-  redirect("/app/studio?ok=1");
+  await runTextTool("adaptare", input, () => adaptContent(input));
 }
 
 export async function reelsAction(formData: FormData) {
-  const user = await requireUser();
+  await requireUser();
   if (!isTextAiConfigured()) {
     redirect(`/app/studio?error=${encodeURIComponent("Generarea de texte nu este configurată încă (lipsește cheia Anthropic).")}`);
   }
-  await checkTextQuota(user.id, "reels");
 
   const input = {
     businessName: String(formData.get("business_name") ?? "").trim(),
@@ -421,29 +558,14 @@ export async function reelsAction(formData: FormData) {
     redirect(`/app/studio?error=${encodeURIComponent("Numele afacerii și subiectul clipului sunt obligatorii.")}`);
   }
 
-  try {
-    const result = await generateReelsScript(input);
-    const admin = createAdminClient();
-    await admin.from("promo_texts").insert({
-      owner_id: user.id,
-      kind: "reels",
-      input,
-      result,
-    });
-  } catch (e) {
-    redirect(`/app/studio?error=${encodeURIComponent(e instanceof Error ? e.message : "Generarea a eșuat.")}`);
-  }
-
-  revalidatePath("/app/studio");
-  redirect("/app/studio?ok=1");
+  await runTextTool("reels", input, () => generateReelsScript(input));
 }
 
 export async function campaignAction(formData: FormData) {
-  const user = await requireUser();
+  await requireUser();
   if (!isTextAiConfigured()) {
     redirect(`/app/studio?error=${encodeURIComponent("Generarea de texte nu este configurată încă (lipsește cheia Anthropic).")}`);
   }
-  await checkTextQuota(user.id, "campanie");
 
   const occasion = findOccasion(String(formData.get("occasion") ?? ""));
   const businessName = String(formData.get("business_name") ?? "").trim();
@@ -460,31 +582,16 @@ export async function campaignAction(formData: FormData) {
     occasionDate: `${occasion.day} ${["", "ianuarie", "februarie", "martie", "aprilie", "mai", "iunie", "iulie", "august", "septembrie", "octombrie", "noiembrie", "decembrie"][occasion.month]}`,
   };
 
-  try {
-    const result = await generateCampaign(input);
-    const admin = createAdminClient();
-    await admin.from("promo_texts").insert({
-      owner_id: user.id,
-      kind: "campanie",
-      input,
-      result,
-    });
-  } catch (e) {
-    redirect(`/app/studio?error=${encodeURIComponent(e instanceof Error ? e.message : "Generarea a eșuat.")}`);
-  }
-
-  revalidatePath("/app/studio");
-  redirect("/app/studio?ok=1");
+  await runTextTool("campanie", input, () => generateCampaign(input));
 }
 
 export async function reviewReplyAction(formData: FormData) {
-  const user = await requireUser();
+  await requireUser();
   if (!isTextAiConfigured()) {
     redirect(
       `/app/studio?error=${encodeURIComponent("Generarea de texte nu este configurată încă (lipsește cheia Anthropic).")}`
     );
   }
-  await checkTextQuota(user.id, "recenzie");
 
   const input = {
     businessName: String(formData.get("business_name") ?? "").trim(),
@@ -497,21 +604,5 @@ export async function reviewReplyAction(formData: FormData) {
     );
   }
 
-  try {
-    const reply = await generateReviewReply(input);
-    const admin = createAdminClient();
-    await admin.from("promo_texts").insert({
-      owner_id: user.id,
-      kind: "recenzie",
-      input,
-      result: { reply },
-    });
-  } catch (e) {
-    redirect(
-      `/app/studio?error=${encodeURIComponent(e instanceof Error ? e.message : "Generarea a eșuat.")}`
-    );
-  }
-
-  revalidatePath("/app/studio");
-  redirect("/app/studio?ok=1");
+  await runTextTool("recenzie", input, async () => ({ reply: await generateReviewReply(input) }));
 }

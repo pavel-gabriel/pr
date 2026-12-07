@@ -1,0 +1,165 @@
+name: Deploy
+
+# Totul la merge pe main, în ordine garantată:
+#   gardă migrații → aplicare migrații → deploy platformă + director
+#
+# Fiecare etapă se auto-dezactivează elegant dacă secretele ei nu sunt
+# configurate, ca repo-ul să nu picteze CI roșu înainte ca secretele să
+# existe. Lista completă de secrete e în DEPLOY.md.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      doar_migratii:
+        description: "Aplică doar migrațiile, fără deploy"
+        type: boolean
+        default: false
+
+# Un singur deploy pe main odată — două deploy-uri paralele ar putea aplica
+# migrații în ordine greșită.
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: Gardă migrații
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verifică migrațiile
+        run: bash .github/scripts/check-migrations.sh "${{ github.event.before }}"
+
+  migrate:
+    name: Migrații Supabase
+    needs: guard
+    runs-on: ubuntu-latest
+    # Protejează producția: secretele trăiesc în environment-ul „production",
+    # unde se poate cere și aprobare manuală din setările repo-ului.
+    environment: production
+    outputs:
+      applied: ${{ steps.push.outputs.applied }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verifică dacă Supabase e configurat
+        id: cfg
+        env:
+          REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          PASS: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          if [ -n "$REF" ] && [ -n "$TOKEN" ] && [ -n "$PASS" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Secretele Supabase lipsesc — migrațiile NU se aplică automat. Vezi DEPLOY.md."
+          fi
+
+      - uses: supabase/setup-cli@v1
+        if: steps.cfg.outputs.ready == 'true'
+        with:
+          version: latest
+
+      - name: Leagă proiectul
+        if: steps.cfg.outputs.ready == 'true'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: supabase link --project-ref "${{ secrets.SUPABASE_PROJECT_REF }}"
+
+      - name: Ce s-ar aplica (dry-run)
+        if: steps.cfg.outputs.ready == 'true'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: supabase db push --dry-run
+
+      - name: Aplică migrațiile
+        id: push
+        if: steps.cfg.outputs.ready == 'true'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          # Migrațiile 0001–0010 sunt idempotente (verificat rulându-le de
+          # două ori la rând), deci un push peste o bază în care au fost
+          # aplicate manual nu cade — nu e nevoie de `migration repair`.
+          supabase db push
+          echo "applied=true" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy ${{ matrix.nume }}
+    needs: migrate
+    if: ${{ !inputs.doar_migratii }}
+    runs-on: ubuntu-latest
+    environment: production
+    strategy:
+      # Un deploy picat nu trebuie să anuleze celălalt.
+      fail-fast: false
+      matrix:
+        include:
+          - nume: platformă
+            project_secret: VERCEL_PROJECT_ID_PLATFORM
+            workdir: "."
+          - nume: director
+            project_secret: VERCEL_PROJECT_ID_DIRECTOR
+            workdir: "director"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verifică dacă Vercel e configurat
+        id: cfg
+        env:
+          TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          ORG: ${{ secrets.VERCEL_ORG_ID }}
+          PROJECT: ${{ secrets[matrix.project_secret] }}
+        run: |
+          if [ -n "$TOKEN" ] && [ -n "$ORG" ] && [ -n "$PROJECT" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Secretele Vercel pentru ${{ matrix.nume }} lipsesc — deploy-ul rămâne pe integrarea Git a Vercel. Vezi DEPLOY.md."
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.cfg.outputs.ready == 'true'
+        with:
+          node-version: 22
+
+      - name: Deploy în producție
+        if: steps.cfg.outputs.ready == 'true'
+        working-directory: ${{ matrix.workdir }}
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets[matrix.project_secret] }}
+        run: |
+          npm i -g vercel@latest
+          vercel pull --yes --environment=production --token="${{ secrets.VERCEL_TOKEN }}"
+          vercel build --prod --token="${{ secrets.VERCEL_TOKEN }}"
+          vercel deploy --prebuilt --prod --token="${{ secrets.VERCEL_TOKEN }}"
+
+  rezumat:
+    name: Rezumat
+    needs: [guard, migrate, deploy]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Scrie rezumatul
+        run: |
+          {
+            echo "## Deploy"
+            echo ""
+            echo "| Etapă | Rezultat |"
+            echo "| --- | --- |"
+            echo "| Gardă migrații | ${{ needs.guard.result }} |"
+            echo "| Migrații Supabase | ${{ needs.migrate.result }} |"
+            echo "| Deploy aplicații | ${{ needs.deploy.result }} |"
+            echo ""
+            if [ "${{ needs.migrate.outputs.applied }}" != "true" ]; then
+              echo "> Migrațiile **nu** au fost aplicate automat (secrete lipsă). Vezi DEPLOY.md."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

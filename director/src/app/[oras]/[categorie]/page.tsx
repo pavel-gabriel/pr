@@ -2,8 +2,9 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { createClient } from "@/lib/supabase/server";
-import { getApprovedListings, getCityBySlug } from "@/lib/queries";
+import { getApprovedListingsPage, PAGE_SIZE, getCityBySlug } from "@/lib/queries";
 import { ListingCard } from "@/components/listing-card";
+import { Pagination, parsePage } from "@/components/pagination";
 import type { ListingCategory } from "@/lib/types";
 
 async function getCategoryBySlug(slug: string): Promise<ListingCategory | null> {
@@ -35,9 +36,12 @@ export async function generateMetadata({
 
 export default async function CategoryPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ oras: string; categorie: string }>;
+  searchParams: Promise<{ pagina?: string }>;
 }) {
+  const page = parsePage((await searchParams).pagina);
   const { oras, categorie } = await params;
   const [city, category] = await Promise.all([
     getCityBySlug(oras),
@@ -45,10 +49,12 @@ export default async function CategoryPage({
   ]);
   if (!city || !city.is_active || !category) notFound();
 
-  const listings = await getApprovedListings({
+  const { listings, total } = await getApprovedListingsPage({
     cityId: city.id,
     categoryId: category.id,
+    page,
   });
+  const totalPages = Math.max(Math.ceil(total / PAGE_SIZE), 1);
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-10">
@@ -78,6 +84,7 @@ export default async function CategoryPage({
           ))}
         </div>
       )}
+      <Pagination basePath={`/${city.slug}/${category.slug}`} page={page} totalPages={totalPages} />
     </main>
   );
 }

@@ -1,28 +1,38 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { parseQuery, searchListings, type AssistantContext } from "@/lib/assistant";
+import {
+  MAX_MESSAGE_CHARS,
+  parseQuery,
+  searchListings,
+  type AssistantContext,
+} from "@/lib/assistant";
+import { checkRateLimit } from "@/lib/rate-limit";
+import { clientIp, hashIp } from "@/lib/safe";
 import type { City, ListingCategory, ListingTag } from "@/lib/types";
 
-// Rate limiting simplu per IP (în memorie — suficient pentru o instanță).
-const requestLog = new Map<string, number[]>();
-const WINDOW_MS = 60_000;
-const MAX_PER_WINDOW = 10;
-
-function isRateLimited(ip: string): boolean {
-  const now = Date.now();
-  const recent = (requestLog.get(ip) ?? []).filter((t) => now - t < WINDOW_MS);
-  if (recent.length >= MAX_PER_WINDOW) return true;
-  recent.push(now);
-  requestLog.set(ip, recent);
-  if (requestLog.size > 5000) requestLog.clear(); // protecție memorie
-  return false;
-}
+// Limite pe baza de date (vezi lib/rate-limit.ts): per IP (hash) și global.
+const IP_WINDOW_SECONDS = 60;
+const IP_MAX_PER_MINUTE = 6;
+const IP_DAY_SECONDS = 24 * 60 * 60;
+const IP_MAX_PER_DAY = 60;
+const GLOBAL_DAY_MAX = 3000; // plafon de cost pentru întregul site
 
 export async function POST(request: Request) {
-  const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
-  if (isRateLimited(ip)) {
+  const ipHash = hashIp(clientIp(request.headers));
+  const [minuteOk, dayOk, globalOk] = await Promise.all([
+    checkRateLimit(`asistent:min:${ipHash}`, IP_WINDOW_SECONDS, IP_MAX_PER_MINUTE),
+    checkRateLimit(`asistent:zi:${ipHash}`, IP_DAY_SECONDS, IP_MAX_PER_DAY),
+    checkRateLimit("asistent:global:zi", IP_DAY_SECONDS, GLOBAL_DAY_MAX),
+  ]);
+  if (!minuteOk || !dayOk) {
     return NextResponse.json(
-      { error: "Prea multe cereri — încearcă din nou într-un minut." },
+      { error: "Prea multe cereri — încearcă din nou peste puțin timp." },
+      { status: 429 }
+    );
+  }
+  if (!globalOk) {
+    return NextResponse.json(
+      { error: "Asistentul este momentan indisponibil — încearcă mai târziu." },
       { status: 429 }
     );
   }
@@ -34,9 +44,9 @@ export async function POST(request: Request) {
   } catch {
     return NextResponse.json({ error: "Cerere invalidă." }, { status: 400 });
   }
-  if (!message || message.length > 300) {
+  if (!message || message.length > MAX_MESSAGE_CHARS) {
     return NextResponse.json(
-      { error: "Scrie un mesaj de maximum 300 de caractere." },
+      { error: `Scrie un mesaj de maximum ${MAX_MESSAGE_CHARS} de caractere.` },
       { status: 400 }
     );
   }

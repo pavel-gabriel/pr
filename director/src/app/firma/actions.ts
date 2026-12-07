@@ -13,9 +13,19 @@ export async function claimListing(formData: FormData) {
   const phone = String(formData.get("phone") ?? "").trim();
   const message = String(formData.get("message") ?? "").trim();
 
+  if (
+    name.length > 120 ||
+    email.length > 200 ||
+    phone.length > 40 ||
+    message.length > 1000
+  ) {
+    redirect(
+      `/firma/${encodeURIComponent(slug)}?claim_error=${encodeURIComponent("Unul dintre câmpuri este prea lung.")}`
+    );
+  }
   if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     redirect(
-      `/firma/${slug}?claim_error=${encodeURIComponent("Numele și un email valid sunt obligatorii.")}`
+      `/firma/${encodeURIComponent(slug)}?claim_error=${encodeURIComponent("Numele și un email valid sunt obligatorii.")}`
     );
   }
 
@@ -31,7 +41,7 @@ export async function claimListing(formData: FormData) {
     .eq("id", listingId)
     .maybeSingle();
   if (!listing || listing.owner_id) {
-    redirect(`/firma/${slug}`);
+    redirect(`/firma/${encodeURIComponent(slug)}`);
   }
 
   // Evităm dublurile: o singură cerere nouă per email per listare.
@@ -53,5 +63,5 @@ export async function claimListing(formData: FormData) {
     });
   }
 
-  redirect(`/firma/${slug}?claimed=1`);
+  redirect(`/firma/${encodeURIComponent(slug)}?claimed=1`);
 }

@@ -4,7 +4,7 @@
 -- fără un restaurant creat.
 
 -- ── Clipuri video promoționale ───────────────────────────────────────────
-create table public.promo_videos (
+create table if not exists public.promo_videos (
   id uuid primary key default gen_random_uuid (),
   owner_id uuid not null references auth.users (id) on delete cascade,
   kind text not null default 'locatie'
@@ -22,17 +22,18 @@ create table public.promo_videos (
   completed_at timestamptz
 );
 
-create index promo_videos_owner_idx on public.promo_videos (owner_id, created_at desc);
-create index promo_videos_provider_idx on public.promo_videos (provider_request_id);
+create index if not exists promo_videos_owner_idx on public.promo_videos (owner_id, created_at desc);
+create index if not exists promo_videos_provider_idx on public.promo_videos (provider_request_id);
 
 alter table public.promo_videos enable row level security;
 
+drop policy if exists "Utilizatorul își vede clipurile promo" on public.promo_videos;
 create policy "Utilizatorul își vede clipurile promo" on public.promo_videos
   for select using (owner_id = auth.uid ());
 -- Scrierile trec prin server (service role), după verificarea cotelor.
 
 -- ── Texte de promovare generate ──────────────────────────────────────────
-create table public.promo_texts (
+create table if not exists public.promo_texts (
   id uuid primary key default gen_random_uuid (),
   owner_id uuid not null references auth.users (id) on delete cascade,
   kind text not null check (kind in ('postare', 'recenzie', 'descriere', 'anunt')),
@@ -41,10 +42,11 @@ create table public.promo_texts (
   created_at timestamptz not null default now()
 );
 
-create index promo_texts_owner_idx on public.promo_texts (owner_id, created_at desc);
+create index if not exists promo_texts_owner_idx on public.promo_texts (owner_id, created_at desc);
 
 alter table public.promo_texts enable row level security;
 
+drop policy if exists "Utilizatorul își vede textele promo" on public.promo_texts;
 create policy "Utilizatorul își vede textele promo" on public.promo_texts
   for select using (owner_id = auth.uid ());
 
@@ -53,9 +55,11 @@ insert into storage.buckets (id, name, public)
 values ('promo-images', 'promo-images', true)
 on conflict (id) do nothing;
 
+drop policy if exists "Pozele promo sunt publice la citire" on storage.objects;
 create policy "Pozele promo sunt publice la citire" on storage.objects
   for select using (bucket_id = 'promo-images');
 
+drop policy if exists "Utilizatorii autentificați încarcă poze promo" on storage.objects;
 create policy "Utilizatorii autentificați încarcă poze promo" on storage.objects
   for insert with check (
     bucket_id = 'promo-images' and auth.role () = 'authenticated'

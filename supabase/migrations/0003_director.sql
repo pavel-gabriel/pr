@@ -2,7 +2,7 @@
 -- Oraș pilot: Iași; modelul e național (orașele sunt date, nu hardcodate).
 
 -- ── Orașe ────────────────────────────────────────────────────────────────
-create table public.cities (
+create table if not exists public.cities (
   id uuid primary key default gen_random_uuid (),
   name text not null,
   slug text not null unique check (slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'),
@@ -12,10 +12,11 @@ create table public.cities (
 );
 
 alter table public.cities enable row level security;
+drop policy if exists "Orașele sunt publice" on public.cities;
 create policy "Orașele sunt publice" on public.cities for select using (true);
 
 -- ── Categorii de afaceri ─────────────────────────────────────────────────
-create table public.listing_categories (
+create table if not exists public.listing_categories (
   id uuid primary key default gen_random_uuid (),
   name text not null,
   slug text not null unique check (slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'),
@@ -24,10 +25,11 @@ create table public.listing_categories (
 );
 
 alter table public.listing_categories enable row level security;
+drop policy if exists "Categoriile sunt publice" on public.listing_categories;
 create policy "Categoriile sunt publice" on public.listing_categories for select using (true);
 
 -- ── Specialități (descoperire pe „ce mănânci / ce bei”) ─────────────────
-create table public.listing_tags (
+create table if not exists public.listing_tags (
   id uuid primary key default gen_random_uuid (),
   name text not null,
   slug text not null unique check (slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'),
@@ -35,10 +37,11 @@ create table public.listing_tags (
 );
 
 alter table public.listing_tags enable row level security;
+drop policy if exists "Specialitățile sunt publice" on public.listing_tags;
 create policy "Specialitățile sunt publice" on public.listing_tags for select using (true);
 
 -- ── Listări (profilurile firmelor) ───────────────────────────────────────
-create table public.listings (
+create table if not exists public.listings (
   id uuid primary key default gen_random_uuid (),
   -- null = profil seed nerevendicat; se leagă la aprobare a revendicării
   owner_id uuid references auth.users (id) on delete set null,
@@ -65,14 +68,16 @@ create table public.listings (
   created_at timestamptz not null default now()
 );
 
-create index listings_city_category_idx on public.listings (city_id, category_id, status);
-create index listings_owner_idx on public.listings (owner_id);
+create index if not exists listings_city_category_idx on public.listings (city_id, category_id, status);
+create index if not exists listings_owner_idx on public.listings (owner_id);
 
 alter table public.listings enable row level security;
 
+drop policy if exists "Listările aprobate sunt publice" on public.listings;
 create policy "Listările aprobate sunt publice" on public.listings
   for select using (status = 'approved' or owner_id = auth.uid ());
 
+drop policy if exists "Utilizatorii propun listări" on public.listings;
 create policy "Utilizatorii propun listări" on public.listings
   for insert with check (
     owner_id = auth.uid ()
@@ -83,18 +88,19 @@ create policy "Utilizatorii propun listări" on public.listings
 -- să nu-și poată seta singuri is_featured/status prin API.
 
 -- ── Legătura listare ↔ specialități ─────────────────────────────────────
-create table public.listing_tag_map (
+create table if not exists public.listing_tag_map (
   listing_id uuid not null references public.listings (id) on delete cascade,
   tag_id uuid not null references public.listing_tags (id) on delete cascade,
   primary key (listing_id, tag_id)
 );
 
 alter table public.listing_tag_map enable row level security;
+drop policy if exists "Etichetele listărilor sunt publice" on public.listing_tag_map;
 create policy "Etichetele listărilor sunt publice" on public.listing_tag_map
   for select using (true);
 
 -- ── Statistici de vizite (agregat zilnic) ────────────────────────────────
-create table public.listing_views (
+create table if not exists public.listing_views (
   listing_id uuid not null references public.listings (id) on delete cascade,
   day date not null default current_date,
   views int not null default 0,
@@ -115,7 +121,7 @@ as $$
 $$;
 
 -- ── Cereri de revendicare a profilurilor seed ────────────────────────────
-create table public.listing_claims (
+create table if not exists public.listing_claims (
   id uuid primary key default gen_random_uuid (),
   listing_id uuid not null references public.listings (id) on delete cascade,
   user_id uuid references auth.users (id) on delete set null,
@@ -135,9 +141,11 @@ insert into storage.buckets (id, name, public)
 values ('listing-images', 'listing-images', true)
 on conflict (id) do nothing;
 
+drop policy if exists "Pozele listărilor sunt publice" on storage.objects;
 create policy "Pozele listărilor sunt publice" on storage.objects
   for select using (bucket_id = 'listing-images');
 
+drop policy if exists "Utilizatorii autentificați încarcă poze de listare" on storage.objects;
 create policy "Utilizatorii autentificați încarcă poze de listare" on storage.objects
   for insert with check (
     bucket_id = 'listing-images' and auth.role () = 'authenticated'
@@ -154,7 +162,8 @@ insert into public.cities (name, slug, county, is_active) values
   ('Sibiu', 'sibiu', 'Sibiu', false),
   ('Oradea', 'oradea', 'Bihor', false),
   ('Craiova', 'craiova', 'Dolj', false),
-  ('Galați', 'galati', 'Galați', false);
+  ('Galați', 'galati', 'Galați', false)
+on conflict (slug) do nothing;
 
 -- ── Seed: categorii ──────────────────────────────────────────────────────
 insert into public.listing_categories (name, slug, icon, sort_order) values
@@ -174,7 +183,8 @@ insert into public.listing_categories (name, slug, icon, sort_order) values
   ('Evenimente & Foto', 'evenimente', '📸', 14),
   ('Magazine & Retail', 'magazine', '🛍️', 15),
   ('Turism & Cazare', 'turism', '🧳', 16),
-  ('Servicii profesionale', 'servicii', '💼', 17);
+  ('Servicii profesionale', 'servicii', '💼', 17)
+on conflict (slug) do nothing;
 
 -- ── Seed: specialități („unde mănânci X / unde bei Y”) ──────────────────
 insert into public.listing_tags (name, slug, kind) values
@@ -196,4 +206,5 @@ insert into public.listing_tags (name, slug, kind) values
   ('Vinuri & cramă', 'vinuri', 'bautura'),
   ('Cocktailuri', 'cocktailuri', 'bautura'),
   ('Ceai & matcha', 'ceai-matcha', 'bautura'),
-  ('Fresh-uri & smoothie', 'fresh-smoothie', 'bautura');
+  ('Fresh-uri & smoothie', 'fresh-smoothie', 'bautura')
+on conflict (slug) do nothing;
