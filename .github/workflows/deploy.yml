@@ -62,7 +62,15 @@ jobs:
       - uses: supabase/setup-cli@v1
         if: steps.cfg.outputs.ready == 'true'
         with:
-          version: latest
+          # Versiune fixă, NU `latest`: cu `latest` acțiunea interoghează
+          # neautentificat API-ul GitHub ca să afle ultima versiune, iar pe
+          # runnerii partajați asta lovește limita de rată și job-ul picase cu
+          # „Failed to resolve latest Supabase CLI release: rate limit
+          # exceeded". Versiunea fixă face și deploy-urile reproductibile.
+          version: 3.5.0
+        env:
+          # Autentifică descărcarea, ca să nu depindem de limita anonimă.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Leagă proiectul
         if: steps.cfg.outputs.ready == 'true'
