@@ -2,8 +2,9 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { createClient } from "@/lib/supabase/server";
-import { getApprovedListings, getCityBySlug } from "@/lib/queries";
+import { getApprovedListingsPage, PAGE_SIZE, getCityBySlug } from "@/lib/queries";
 import { ListingCard } from "@/components/listing-card";
+import { Pagination, parsePage } from "@/components/pagination";
 import type { ListingTag } from "@/lib/types";
 
 async function getTagBySlug(slug: string): Promise<ListingTag | null> {
@@ -33,14 +34,18 @@ export async function generateMetadata({
 
 export default async function TagPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ oras: string; tag: string }>;
+  searchParams: Promise<{ pagina?: string }>;
 }) {
+  const page = parsePage((await searchParams).pagina);
   const { oras, tag } = await params;
   const [city, tagRow] = await Promise.all([getCityBySlug(oras), getTagBySlug(tag)]);
   if (!city || !city.is_active || !tagRow) notFound();
 
-  const listings = await getApprovedListings({ cityId: city.id, tagSlug: tagRow.slug });
+  const { listings, total } = await getApprovedListingsPage({ cityId: city.id, tagSlug: tagRow.slug, page });
+  const totalPages = Math.max(Math.ceil(total / PAGE_SIZE), 1);
   const verb = tagRow.kind === "bautura" ? "Unde bei" : "Unde mănânci";
 
   return (
@@ -72,6 +77,7 @@ export default async function TagPage({
           ))}
         </div>
       )}
+      <Pagination basePath={`/${city.slug}/gust/${tagRow.slug}`} page={page} totalPages={totalPages} />
     </main>
   );
 }

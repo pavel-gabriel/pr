@@ -1,14 +1,16 @@
 import type { SeoCheck } from "@/lib/types";
+import { readTextCapped, safeFetch, UnsafeUrlError } from "@/lib/net/safe-url";
 
 const FETCH_TIMEOUT_MS = 15000;
+const MAX_BODY_BYTES = 1_500_000;
 const UA =
   "Mozilla/5.0 (compatible; FTFAuditBot/1.0; +https://ftfconsulting.ro)";
 
 async function timedFetch(url: string, accept = "text/html") {
   const started = Date.now();
-  const res = await fetch(url, {
+  // safeFetch validează fiecare adresă (și fiecare redirect) — anti-SSRF.
+  const res = await safeFetch(url, {
     headers: { "User-Agent": UA, Accept: accept },
-    redirect: "follow",
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
   return { res, elapsedMs: Date.now() - started };
@@ -32,12 +34,21 @@ export interface OnPageResult {
 /** Verificările on-page proprii (fără Lighthouse). */
 export async function runOnPageChecks(inputUrl: string): Promise<OnPageResult> {
   const url = inputUrl.startsWith("http") ? inputUrl : `https://${inputUrl}`;
-  const { res, elapsedMs } = await timedFetch(url);
+  let fetched;
+  try {
+    fetched = await timedFetch(url);
+  } catch (e) {
+    if (e instanceof UnsafeUrlError) throw e;
+    throw new Error("Site-ul nu a putut fi accesat pentru analiză.");
+  }
+  const { res, elapsedMs } = fetched;
   if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
     throw new Error(`Site-ul a răspuns cu ${res.status} ${res.statusText}`);
   }
   const finalUrl = res.url;
-  const html = (await res.text()).slice(0, 1_500_000);
+  // Corpul e citit cu limită de mărime (un server rău intenționat poate trimite fluxuri uriașe).
+  const html = await readTextCapped(res, MAX_BODY_BYTES);
   const checks: SeoCheck[] = [];
 
   const add = (check: SeoCheck) => checks.push(check);
@@ -252,7 +263,8 @@ export async function runOnPageChecks(inputUrl: string): Promise<OnPageResult> {
   try {
     const { res: robotsRes } = await timedFetch(`${origin}/robots.txt`, "text/plain");
     robotsOk = robotsRes.ok;
-    if (robotsRes.ok) robotsBody = await robotsRes.text();
+    if (robotsRes.ok) robotsBody = await readTextCapped(robotsRes, 200_000);
+    else await robotsRes.body?.cancel().catch(() => {});
   } catch {
     // robots.txt inaccesibil
   }
@@ -272,6 +284,7 @@ export async function runOnPageChecks(inputUrl: string): Promise<OnPageResult> {
     try {
       const { res: sitemapRes } = await timedFetch(`${origin}/sitemap.xml`, "application/xml");
       sitemapOk = sitemapRes.ok;
+      await sitemapRes.body?.cancel().catch(() => {});
     } catch {
       // sitemap inaccesibil
     }

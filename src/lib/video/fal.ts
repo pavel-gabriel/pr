@@ -64,7 +64,13 @@ export async function submitVideoJob(opts: {
 }): Promise<string> {
   const client = configuredFal();
   const model = process.env.FAL_VIDEO_MODEL || DEFAULT_MODEL;
-  const webhookUrl = `${process.env.NEXT_PUBLIC_SITE_URL}/api/video/webhook`;
+  // Secretul partajat merge ca parametru de query pe URL-ul de callback;
+  // webhook-ul refuză orice cerere fără el (vezi /api/video/webhook).
+  const webhookBase = `${process.env.NEXT_PUBLIC_SITE_URL}/api/video/webhook`;
+  const webhookSecret = process.env.FAL_WEBHOOK_SECRET;
+  const webhookUrl = webhookSecret
+    ? `${webhookBase}?token=${encodeURIComponent(webhookSecret)}`
+    : webhookBase;
 
   const { request_id } = await client.queue.submit(model, {
     input: {
@@ -100,18 +106,70 @@ export async function fetchJobResult(
   return { status: "pending" };
 }
 
+/** Gazde permise pentru fișierele generate de fal.ai (sufix exact, nu includes()). */
+const FAL_ASSET_HOST_SUFFIXES = ["fal.media", "fal.run"];
+const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB
+const DOWNLOAD_TIMEOUT_MS = 60_000;
+
+/** Verifică că URL-ul e https și aparține unui domeniu de assets fal.ai. */
+export function isAllowedFalAssetUrl(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:") return false;
+  if (url.username || url.password) return false;
+  if (url.port && url.port !== "443") return false;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  return FAL_ASSET_HOST_SUFFIXES.some(
+    (suffix) => host === suffix || host.endsWith(`.${suffix}`)
+  );
+}
+
+/** Descarcă corpul răspunsului, oprindu-se (eroare) peste `maxBytes`. */
+async function readBodyCapped(res: Response, maxBytes: number): Promise<Uint8Array> {
+  const declared = Number(res.headers.get("content-length") ?? 0);
+  if (declared > maxBytes) throw new Error("Clipul depășește dimensiunea maximă permisă.");
+  if (!res.body) throw new Error("Răspuns gol de la furnizor.");
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error("Clipul depășește dimensiunea maximă permisă.");
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
 /**
  * Copiază clipul generat de la fal în Supabase Storage (URL-urile fal sunt
  * temporare) și întoarce URL-ul public permanent.
+ *
+ * URL-ul trebuie să fie https și pe un domeniu de assets fal.ai (anti-SSRF);
+ * redirect-urile sunt refuzate, descărcarea are timeout și limită de mărime.
  */
 export async function persistVideo(
   falVideoUrl: string,
   restaurantId: string,
   jobId: string
 ): Promise<string> {
-  const res = await fetch(falVideoUrl);
+  if (!isAllowedFalAssetUrl(falVideoUrl)) {
+    throw new Error("Adresa clipului nu provine de la furnizorul de generare.");
+  }
+  const res = await fetch(falVideoUrl, {
+    redirect: "error",
+    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+  });
   if (!res.ok) throw new Error(`Descărcarea clipului a eșuat (${res.status})`);
-  const buffer = await res.arrayBuffer();
+  const buffer = await readBodyCapped(res, MAX_VIDEO_BYTES);
 
   const admin = createAdminClient();
   const path = `${restaurantId}/${jobId}.mp4`;

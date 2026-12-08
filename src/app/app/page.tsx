@@ -2,6 +2,7 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { PLANS } from "@/lib/plans";
 import { createRestaurant, getOwnedRestaurant, updateRestaurant } from "./actions";
+import { ImageUploader } from "@/components/image-uploader";
 
 export const metadata = { title: "Panou de control" };
 
@@ -220,7 +221,7 @@ export default async function DashboardPage({
             <label htmlFor="s_logo" className="mb-1 block text-sm font-medium">
               Logo (înlocuiește)
             </label>
-            <input id="s_logo" name="logo" type="file" accept="image/*" className="text-sm" />
+            <ImageUploader id="s_logo" name="logo_path" purpose="menu" />
           </div>
           <div className="flex items-end gap-6">
             <div>

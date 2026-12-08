@@ -2,7 +2,7 @@
 -- abonament Stripe). Un monitor urmărește un URL; fiecare rulare produce un
 -- rând în seo_reports legat de auditul complet din seo_audits.
 
-create table public.seo_monitors (
+create table if not exists public.seo_monitors (
   id uuid primary key default gen_random_uuid (),
   -- contul care a cumpărat (dacă era logat) — accesul merge și pe link+email
   owner_id uuid references auth.users (id) on delete set null,
@@ -21,17 +21,18 @@ create table public.seo_monitors (
   created_at timestamptz not null default now()
 );
 
-create index seo_monitors_email_idx on public.seo_monitors (email, created_at desc);
-create index seo_monitors_sub_idx on public.seo_monitors (stripe_subscription_id);
-create index seo_monitors_due_idx on public.seo_monitors (status, last_report_at);
+create index if not exists seo_monitors_email_idx on public.seo_monitors (email, created_at desc);
+create index if not exists seo_monitors_sub_idx on public.seo_monitors (stripe_subscription_id);
+create index if not exists seo_monitors_due_idx on public.seo_monitors (status, last_report_at);
 
 alter table public.seo_monitors enable row level security;
 
+drop policy if exists "Proprietarul își vede monitorizările" on public.seo_monitors;
 create policy "Proprietarul își vede monitorizările" on public.seo_monitors
   for select using (owner_id = auth.uid ());
 -- Restul accesului (link cu UUID + email) și toate scrierile: prin server.
 
-create table public.seo_reports (
+create table if not exists public.seo_reports (
   id uuid primary key default gen_random_uuid (),
   monitor_id uuid not null references public.seo_monitors (id) on delete cascade,
   audit_id uuid not null references public.seo_audits (id) on delete cascade,
@@ -40,7 +41,7 @@ create table public.seo_reports (
   created_at timestamptz not null default now()
 );
 
-create index seo_reports_monitor_idx on public.seo_reports (monitor_id, created_at desc);
+create index if not exists seo_reports_monitor_idx on public.seo_reports (monitor_id, created_at desc);
 
 alter table public.seo_reports enable row level security;
 -- Doar prin server (service role) — pagina monitorului e pe link cu UUID.

@@ -41,36 +41,78 @@ export async function getTags(): Promise<ListingTag[]> {
   return (data ?? []) as ListingTag[];
 }
 
-/** Listările aprobate dintr-un oraș, featured întâi, apoi după rating. */
-export async function getApprovedListings(opts: {
+/** Câte listări pe pagină în paginile publice de listare. */
+export const PAGE_SIZE = 24;
+
+const TAG_INNER_SELECT =
+  "*, category:listing_categories(*), city:cities(*), tags:listing_tags!inner(*)";
+
+interface ApprovedFilters {
   cityId: string;
   categoryId?: string;
   tagSlug?: string;
-  limit?: number;
-}): Promise<ListingWithRelations[]> {
+}
+
+/** Listările aprobate dintr-un oraș, featured întâi, apoi după rating. */
+export async function getApprovedListings(
+  opts: ApprovedFilters & { limit?: number }
+): Promise<ListingWithRelations[]> {
+  const { listings } = await getApprovedListingsPage({
+    ...opts,
+    page: 1,
+    pageSize: Math.min(Math.max(opts.limit ?? 60, 1), 100),
+    withCount: false,
+  });
+  return listings;
+}
+
+/** O pagină de listări aprobate + totalul (interogare de numărare separată, doar id). */
+export async function getApprovedListingsPage(
+  opts: ApprovedFilters & { page?: number; pageSize?: number; withCount?: boolean }
+): Promise<{ listings: ListingWithRelations[]; total: number }> {
   const supabase = await createClient();
-  let query = supabase
-    .from("listings")
-    .select(LISTING_SELECT)
-    .eq("status", "approved")
-    .eq("city_id", opts.cityId);
-  if (opts.categoryId) query = query.eq("category_id", opts.categoryId);
-  // Filtrarea pe specialitate: prin join-ul embedded (inner) pe slug.
-  if (opts.tagSlug) {
-    query = supabase
-      .from("listings")
-      .select(
-        "*, category:listing_categories(*), city:cities(*), tags:listing_tags!inner(*)"
-      )
-      .eq("status", "approved")
-      .eq("city_id", opts.cityId)
-      .eq("tags.slug", opts.tagSlug);
+  const pageSize = Math.min(Math.max(opts.pageSize ?? PAGE_SIZE, 1), 100);
+  const page = Math.max(Math.floor(opts.page ?? 1), 1);
+  const from = (page - 1) * pageSize;
+  const select = opts.tagSlug ? TAG_INNER_SELECT : LISTING_SELECT;
+
+  // Builderul PostgREST are tipuri foarte adânci; filtrele comune le aplicăm printr-o interfață minimă.
+  interface Filterable {
+    eq(column: string, value: string): Filterable;
   }
-  const { data } = await query
+  const apply = <T,>(q: T): T => {
+    let query = (q as unknown as Filterable)
+      .eq("status", "approved")
+      .eq("city_id", opts.cityId);
+    if (opts.categoryId) query = query.eq("category_id", opts.categoryId);
+    // Filtrarea pe specialitate: prin join-ul embedded (inner) pe slug.
+    if (opts.tagSlug) query = query.eq("tags.slug", opts.tagSlug);
+    return query as unknown as T;
+  };
+
+  const dataQuery = apply(supabase.from("listings").select(select))
     .order("is_featured", { ascending: false })
     .order("google_rating", { ascending: false, nullsFirst: false })
-    .limit(opts.limit ?? 60);
-  return (data ?? []) as unknown as ListingWithRelations[];
+    .order("id")
+    .range(from, from + pageSize - 1);
+
+  const countQuery =
+    opts.withCount === false
+      ? null
+      : apply(
+          supabase
+            .from("listings")
+            .select(opts.tagSlug ? "id, tags:listing_tags!inner(id)" : "id", {
+              count: "exact",
+              head: true,
+            })
+        );
+
+  const [{ data }, countRes] = await Promise.all([dataQuery, countQuery]);
+  return {
+    listings: (data ?? []) as unknown as ListingWithRelations[],
+    total: countRes?.count ?? (data?.length ?? 0),
+  };
 }
 
 /** Vizitele din ultimele 30 de zile per listare (prin service role). */

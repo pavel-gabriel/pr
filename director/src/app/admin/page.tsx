@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { safeMailtoHref } from "@/lib/safe";
 import { moderateListing, resolveClaim, toggleFeatured } from "./actions";
 
 export const metadata = { title: "Administrare director" };
@@ -144,7 +145,7 @@ export default async function AdminPage() {
                     </p>
                     <p className="text-sm text-neutral-600">
                       {claim.name} ·{" "}
-                      <a href={`mailto:${claim.email}`} className="underline">
+                      <a href={safeMailtoHref(claim.email) ?? "#"} className="underline">
                         {claim.email}
                       </a>
                       {claim.phone && ` · ${claim.phone}`}

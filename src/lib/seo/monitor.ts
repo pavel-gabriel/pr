@@ -42,63 +42,115 @@ function monitorUrl(monitorId: string): string {
  * Rulează o rundă de monitorizare: audit complet nou, raport cu delta față
  * de runda anterioară și email către client. Pentru plata unică, monitorul
  * se închide (expired) după raportul plătit.
+ *
+ * Idempotent: runda se „revendică” printr-un UPDATE condiționat pe
+ * `last_report_at` (compare-and-swap) ÎNAINTE de orice cost (audit, PSI).
+ * Dintre mai multe apeluri concurente (webhook redelivery, cron, două
+ * taburi) câștigă exact unul; ceilalți primesc `null` și nu fac nimic.
+ * Dacă runda eșuează înainte de a se scrie raportul, revendicarea se
+ * anulează ca să poată fi reîncercată.
  */
-export async function generateMonitorReport(monitor: SeoMonitor): Promise<string> {
+export async function generateMonitorReport(
+  monitor: SeoMonitor
+): Promise<string | null> {
   const admin = createAdminClient();
 
-  const { data: previous } = await admin
-    .from("seo_reports")
-    .select("score")
-    .eq("monitor_id", monitor.id)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  // Prima rundă se compară cu auditul gratuit din care s-a pornit.
-  let previousScore: number | null = previous?.score ?? null;
-  if (previousScore === null && monitor.audit_id) {
-    const { data: baseAudit } = await admin
+  const claimAt = new Date().toISOString();
+  let claimQuery = admin
+    .from("seo_monitors")
+    .update({ last_report_at: claimAt })
+    .eq("id", monitor.id)
+    .eq("status", "active");
+  claimQuery = monitor.last_report_at
+    ? claimQuery.eq("last_report_at", monitor.last_report_at)
+    : claimQuery.is("last_report_at", null);
+  const { data: claimed, error: claimError } = await claimQuery.select("id");
+  if (claimError) throw new Error("Nu am putut revendica runda de monitorizare.");
+  if (!claimed || claimed.length === 0) return null; // altcineva a preluat-o
+
+  let audit: { id: string };
+  let score: number | null;
+  let previousScore: number | null;
+  let reportId: string;
+  try {
+    const { data: previous, error: previousError } = await admin
+      .from("seo_reports")
+      .select("score")
+      .eq("monitor_id", monitor.id)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (previousError) throw new Error("Nu am putut citi raportul anterior.");
+    // Prima rundă se compară cu auditul gratuit din care s-a pornit.
+    previousScore = previous?.score ?? null;
+    if (previousScore === null && monitor.audit_id) {
+      const { data: baseAudit } = await admin
+        .from("seo_audits")
+        .select("score")
+        .eq("id", monitor.audit_id)
+        .maybeSingle();
+      previousScore = baseAudit?.score ?? null;
+    }
+
+    const { data: newAudit, error } = await admin
+      .from("seo_audits")
+      .insert({ url: monitor.url, email: monitor.email })
+      .select("id")
+      .single();
+    if (error || !newAudit) throw new Error("Nu am putut porni auditul de monitorizare.");
+    audit = newAudit;
+
+    await runAudit(audit.id, monitor.url);
+
+    const { data: finished } = await admin
       .from("seo_audits")
       .select("score")
-      .eq("id", monitor.audit_id)
+      .eq("id", audit.id)
       .maybeSingle();
-    previousScore = baseAudit?.score ?? null;
+    score = finished?.score ?? null;
+
+    const { data: report, error: reportError } = await admin
+      .from("seo_reports")
+      .insert({
+        monitor_id: monitor.id,
+        audit_id: audit.id,
+        score,
+        previous_score: previousScore,
+      })
+      .select("id")
+      .single();
+    if (reportError || !report) throw new Error("Nu am putut salva raportul.");
+    reportId = report.id;
+  } catch (e) {
+    // Nimic nu s-a scris încă: anulăm revendicarea ca runda să poată fi
+    // reîncercată (cron / următorul eveniment).
+    const { error: releaseError } = await admin
+      .from("seo_monitors")
+      .update({ last_report_at: monitor.last_report_at })
+      .eq("id", monitor.id)
+      .eq("last_report_at", claimAt);
+    if (releaseError) {
+      console.error("Nu am putut anula revendicarea monitorului", monitor.id, releaseError.message);
+    }
+    throw e;
   }
 
-  const { data: audit, error } = await admin
-    .from("seo_audits")
-    .insert({ url: monitor.url, email: monitor.email })
-    .select("id")
-    .single();
-  if (error || !audit) throw new Error("Nu am putut porni auditul de monitorizare.");
-
-  await runAudit(audit.id, monitor.url);
-
-  const { data: finished } = await admin
-    .from("seo_audits")
-    .select("score")
-    .eq("id", audit.id)
-    .maybeSingle();
-  const score = finished?.score ?? null;
-
-  const { data: report } = await admin
-    .from("seo_reports")
-    .insert({
-      monitor_id: monitor.id,
-      audit_id: audit.id,
-      score,
-      previous_score: previousScore,
-    })
-    .select("id")
-    .single();
-
-  await admin
-    .from("seo_monitors")
-    .update({
-      last_report_at: new Date().toISOString(),
-      // Raportul unic e consumat — monitorul se închide, pagina rămâne.
-      ...(monitor.billing === "one_time" ? { status: "expired" } : {}),
-    })
-    .eq("id", monitor.id);
+  // Raportul există — de aici nu mai anulăm revendicarea (ar duplica raportul).
+  // Raportul unic e consumat — monitorul se închide, pagina rămâne.
+  if (monitor.billing === "one_time") {
+    let closeError: { message: string } | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { error } = await admin
+        .from("seo_monitors")
+        .update({ status: "expired" })
+        .eq("id", monitor.id);
+      closeError = error;
+      if (!error) break;
+    }
+    if (closeError) {
+      console.error("Nu am putut închide monitorul unic", monitor.id, closeError.message);
+    }
+  }
 
   const delta =
     score !== null && previousScore !== null ? score - previousScore : null;
@@ -111,6 +163,7 @@ export async function generateMonitorReport(monitor: SeoMonitor): Promise<string
           ? ` (▼ ${delta} față de raportul anterior — vezi ce s-a schimbat)`
           : " (neschimbat față de raportul anterior)";
 
+  // Emailul e best-effort: raportul e deja salvat.
   await sendEmail(
     monitor.email,
     `Raportul lunar SEO pentru ${monitor.url}: scor ${score ?? "—"}/100`,
@@ -132,7 +185,7 @@ export async function generateMonitorReport(monitor: SeoMonitor): Promise<string
     ].join("\n")
   );
 
-  return report?.id ?? audit.id;
+  return reportId;
 }
 
 /** Monitorizările cu raport scadent (activ + plătit + >28 zile de la ultimul). */
@@ -140,14 +193,21 @@ export async function findDueMonitors(limit = 5): Promise<SeoMonitor[]> {
   const admin = createAdminClient();
   const now = new Date().toISOString();
   const cutoff = new Date(Date.now() - 28 * 24 * 60 * 60 * 1000).toISOString();
+  // Raportul unic plătit rămas „activ” la 30 min după revendicare = runda a
+  // căzut înainte de raport — îl reluăm (clientul a plătit deja).
+  const staleClaim = new Date(Date.now() - 30 * 60 * 1000).toISOString();
 
-  const { data } = await admin
+  const { data, error } = await admin
     .from("seo_monitors")
     .select("*")
     .eq("status", "active")
-    .or(`last_report_at.is.null,last_report_at.lt.${cutoff}`)
+    .or(
+      `last_report_at.is.null,last_report_at.lt.${cutoff},and(billing.eq.one_time,last_report_at.lt.${staleClaim})`
+    )
     .order("last_report_at", { ascending: true, nullsFirst: true })
     .limit(limit * 2);
+
+  if (error) throw new Error("Nu am putut citi monitorizările scadente.");
 
   // paid_until în trecut → nu mai generăm (webhook-ul va marca statusul).
   return ((data ?? []) as SeoMonitor[])

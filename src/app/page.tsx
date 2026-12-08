@@ -1,121 +1,76 @@
-import Link from "next/link";
+import { pageMetadata, organizationJsonLd } from "@/lib/site";
+import {
+  PageShell, Hero, ButtonLink, Section, Card, CardGrid, CtaBand, LightButton, JsonLd,
+} from "@/components/marketing/shell";
+
+export const metadata = pageMetadata({
+  title: "FTF Consulting — Meniuri digitale QR, Studio de promovare și SEO",
+  description:
+    "Meniuri digitale QR cu video AI, Studio de promovare, audit SEO gratuit, social media și marketing digital pentru afaceri locale din România.",
+  path: "/",
+  absoluteTitle: true,
+});
 
 export default function Home() {
   return (
-    <main>
-      {/* Header */}
-      <header className="border-b border-neutral-200">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
-          <Link href="/" className="text-lg font-bold tracking-tight">
-            FTF<span className="text-emerald-600"> Consulting</span>
-          </Link>
-          <nav className="flex items-center gap-6 text-sm">
-            <Link href="/preturi" className="hover:text-emerald-600">
-              Prețuri
-            </Link>
-            <Link href="/seo" className="hover:text-emerald-600">
-              Audit SEO gratuit
-            </Link>
-            <Link href="/login" className="hover:text-emerald-600">
-              Autentificare
-            </Link>
-            <Link
-              href="/register"
-              className="rounded-lg bg-emerald-600 px-4 py-2 font-medium text-white hover:bg-emerald-700"
-            >
-              Începe gratuit
-            </Link>
-          </nav>
-        </div>
-      </header>
+    <PageShell>
+      <JsonLd data={organizationJsonLd()} />
+      <Hero
+        eyebrow="Promovare online pentru afaceri locale"
+        title="Mai mulți clienți, online și în local"
+        lead="Meniuri digitale cu video AI, conținut pentru social media, audit SEO și servicii clasice de marketing digital — de la același partener."
+      >
+        <ButtonLink href="/seo">Audit SEO gratuit</ButtonLink>
+        <ButtonLink href="/preturi" variant="secondary">Vezi prețurile</ButtonLink>
+      </Hero>
 
-      {/* Hero */}
-      <section className="mx-auto max-w-6xl px-4 py-20 text-center">
-        <p className="mb-4 inline-block rounded-full bg-emerald-50 px-4 py-1 text-sm font-medium text-emerald-700">
-          Pentru restaurante, cafenele și baruri
-        </p>
-        <h1 className="mx-auto max-w-3xl text-4xl font-bold tracking-tight sm:text-5xl">
-          Preparatele tale, în <span className="text-emerald-600">videoclipuri</span>{" "}
-          care vând
-        </h1>
-        <p className="mx-auto mt-6 max-w-2xl text-lg text-neutral-600">
-          Încarci 1–2 poze cu un preparat, AI-ul generează un clip video de
-          prezentare. Îl pui în meniul digital QR, pe Instagram, TikTok și
-          Google — la o fracțiune din costul unui videograf.
-        </p>
-        <div className="mt-8 flex justify-center gap-4">
-          <Link
-            href="/register"
-            className="rounded-lg bg-emerald-600 px-6 py-3 font-medium text-white hover:bg-emerald-700"
-          >
-            Creează meniul tău
-          </Link>
-          <Link
-            href="/preturi"
-            className="rounded-lg border border-neutral-300 px-6 py-3 font-medium hover:border-emerald-600 hover:text-emerald-600"
-          >
-            Vezi prețurile
-          </Link>
-        </div>
-      </section>
+      <Section title="Produsele noastre" intro="Instrumente gata de folosit, cu abonament lunar și 14 zile de probă gratuită acolo unde se aplică.">
+        <CardGrid>
+          <Card title="Meniu digital QR cu video AI" href="/preturi" cta="Vezi planurile">
+            Meniu pentru restaurante, cafenele și baruri, deschis de clienți din codul QR. Din poza
+            fiecărui preparat generăm un clip video cu AI, ca oaspeții să vadă ce comandă.
+          </Card>
+          <Card title="Studio de promovare" href="/preturi" cta="Vezi planurile">
+            Postări pentru social media scrise cu AI, calendar de conținut, campanii de sezon, scripturi
+            pentru Reels, răspunsuri la recenzii și afișe gata de printat.
+          </Card>
+          <Card title="Audit SEO gratuit" href="/seo" cta="Pornește auditul">
+            Introdu adresa site-ului și primești scor, probleme găsite și recomandări concrete. Cu
+            monitorizare lunară plătită, vezi cum evoluează site-ul.
+          </Card>
+          <Card title="Director local de afaceri">
+            Vitrina orașului: profiluri cu poze, video și rating Google, pe categorii și specialități.
+            Listarea este gratuită, iar planul „Promovat” aduce mai multă vizibilitate.
+          </Card>
+        </CardGrid>
+      </Section>
 
-      {/* Features */}
-      <section className="border-t border-neutral-100 bg-neutral-50 py-16">
-        <div className="mx-auto grid max-w-6xl gap-8 px-4 sm:grid-cols-3">
-          <div className="rounded-xl bg-white p-6 shadow-sm">
-            <div className="mb-3 text-3xl">🎬</div>
-            <h3 className="mb-2 font-semibold">Video AI pentru fiecare preparat</h3>
-            <p className="text-sm text-neutral-600">
-              Clipuri cinematice generate din pozele tale, descărcabile și în
-              format vertical pentru Reels și TikTok.
-            </p>
-          </div>
-          <div className="rounded-xl bg-white p-6 shadow-sm">
-            <div className="mb-3 text-3xl">📱</div>
-            <h3 className="mb-2 font-semibold">Meniu digital QR inclus</h3>
-            <p className="text-sm text-neutral-600">
-              Meniu rapid, cu poze și video, actualizabil oricând. Clienții
-              scanează codul QR de pe masă — fără aplicații de instalat.
-            </p>
-          </div>
-          <div className="rounded-xl bg-white p-6 shadow-sm">
-            <div className="mb-3 text-3xl">📈</div>
-            <h3 className="mb-2 font-semibold">Vizibilitate pe Google</h3>
-            <p className="text-sm text-neutral-600">
-              Audit SEO gratuit pentru site-ul tău și servicii de optimizare
-              locală, ca să te găsească clienții din zonă.
-            </p>
-          </div>
-        </div>
-      </section>
+      <Section title="Servicii de consultanță" intro="Pentru afacerile care vor un specialist alături, nu doar o unealtă.">
+        <CardGrid>
+          <Card title="SEO" href="/servicii/seo">
+            Optimizarea conținutului și structurii site-ului pentru poziții mai bune în Google.
+          </Card>
+          <Card title="Social media" href="/servicii/social-media">
+            Conținut, administrare de conturi și monitorizarea reputației brandului tău.
+          </Card>
+          <Card title="Marketing digital" href="/servicii/marketing-digital">
+            Strategii adaptate afacerii tale și distribuție de materiale promoționale în zona potrivită.
+          </Card>
+        </CardGrid>
+      </Section>
 
-      {/* SEO CTA */}
-      <section className="mx-auto max-w-6xl px-4 py-16 text-center">
-        <h2 className="text-2xl font-bold">
-          Ai un site? Vezi gratuit ce-l ține pe loc în Google
-        </h2>
-        <p className="mx-auto mt-3 max-w-xl text-neutral-600">
-          Analiza durează sub un minut și primești un raport cu scor și
-          recomandări concrete — fără obligații.
-        </p>
-        <Link
-          href="/seo"
-          className="mt-6 inline-block rounded-lg border border-emerald-600 px-6 py-3 font-medium text-emerald-700 hover:bg-emerald-50"
-        >
-          Rulează auditul SEO gratuit
-        </Link>
-      </section>
+      <Section title="De ce FTF Consulting">
+        <CardGrid>
+          <Card title="Strategii adaptate">Fiecare afacere e unică, deci fiecare plan pornește de la profilul și domeniul tău.</Card>
+          <Card title="Rezultate măsurabile">Urmărim impactul campaniilor și ajustăm strategia pe baza datelor.</Card>
+          <Card title="Parteneriat pe termen lung">Lucrăm îndeaproape cu tine, cu respect reciproc și obiective comune.</Card>
+        </CardGrid>
+      </Section>
 
-      <footer className="border-t border-neutral-200 py-8 text-center text-sm text-neutral-500">
-        © {new Date().getFullYear()} FTF Consulting ·{" "}
-        <a href="https://ftfconsulting.ro" className="hover:text-emerald-600">
-          ftfconsulting.ro
-        </a>{" "}
-        ·{" "}
-        <Link href="/confidentialitate" className="hover:text-emerald-600">
-          Confidențialitate
-        </Link>
-      </footer>
-    </main>
+      <CtaBand title="Hai să lucrăm împreună" text="Începe cu un audit gratuit sau scrie-ne direct și îți pregătim o ofertă personalizată.">
+        <LightButton href="/seo">Audit SEO gratuit</LightButton>
+        <LightButton href="/contact">Contactează-ne</LightButton>
+      </CtaBand>
+    </PageShell>
   );
 }

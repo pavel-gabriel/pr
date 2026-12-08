@@ -1,0 +1,41 @@
+# Configurație Supabase CLI.
+#
+# `project_id` e doar numele folosit local (containerele Docker ale
+# `supabase start`). Legarea la proiectul din cloud se face în CI prin
+# `supabase link --project-ref $SUPABASE_PROJECT_REF`, ca să nu ținem
+# identificatorul proiectului în repo.
+project_id = "ftf-platform"
+
+[db]
+# Trebuie să fie aceeași versiune majoră ca proiectul din cloud, altfel
+# `supabase db diff` generează SQL incompatibil.
+major_version = 15
+
+[db.migrations]
+# Migrațiile sunt sursa unică de adevăr pentru schema bazei de date.
+enabled = true
+
+[api]
+enabled = true
+schemas = ["public"]
+extra_search_path = ["public", "extensions"]
+# Plafon de siguranță: fără el, o interogare publică fără `.range()` poate
+# întoarce întregul tabel.
+max_rows = 1000
+
+[auth]
+enabled = true
+# Suprascrise în producție din dashboard-ul Supabase (vezi DEPLOY.md).
+site_url = "http://localhost:3000"
+additional_redirect_urls = ["http://localhost:3000/auth/callback"]
+jwt_expiry = 3600
+enable_signup = true
+
+[auth.email]
+enable_confirmations = true
+
+[storage]
+enabled = true
+# Plafon global; limitele reale, per bucket (5 MB imagini / 50 MB video),
+# sunt setate în migrația 0009.
+file_size_limit = "50MiB"

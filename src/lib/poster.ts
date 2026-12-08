@@ -28,6 +28,13 @@ export interface PosterContent {
   photoDataUri?: string;
 }
 
+const PHOTO_DATA_URI = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+/** Escapează o valoare pentru a fi pusă într-un atribut XML între ghilimele. */
+function escapeAttr(value: string): string {
+  return escapeXml(value);
+}
+
 function escapeXml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
@@ -107,7 +114,11 @@ export async function renderPosterSvg(opts: {
     });
   }
 
-  const hasPhoto = Boolean(c.photoDataUri);
+  // Poza intră într-un atribut: acceptăm doar data URI base64 de imagine
+  // (jpeg/png/webp); orice altceva e ignorat, nu interpolat.
+  const photoUri =
+    c.photoDataUri && PHOTO_DATA_URI.test(c.photoDataUri) ? c.photoDataUri : undefined;
+  const hasPhoto = Boolean(photoUri);
   const photoH = hasPhoto ? Math.round(H * 0.42) : 0;
   const pad = Math.round(64 * u);
 
@@ -122,12 +133,12 @@ export async function renderPosterSvg(opts: {
   const accent = isClean ? color : onColor;
   const bodyFont = isClean ? FONT_SERIF : FONT;
 
-  parts.push(`<rect width="${W}" height="${H}" fill="${bg}"/>`);
+  parts.push(`<rect width="${W}" height="${H}" fill="${escapeAttr(bg)}"/>`);
 
   // Poza sus (decupată pe lățime)
   if (hasPhoto) {
     parts.push(
-      `<image href="${c.photoDataUri}" x="0" y="0" width="${W}" height="${photoH}" preserveAspectRatio="xMidYMid slice"/>`
+      `<image href="${escapeAttr(photoUri ?? "")}" x="0" y="0" width="${W}" height="${photoH}" preserveAspectRatio="xMidYMid slice"/>`
     );
     // bandă de tranziție
     parts.push(
@@ -236,7 +247,7 @@ export async function renderPosterSvg(opts: {
     const qrY = bottomY - qrSize - boxPad * 2;
     parts.push(
       `<rect x="${qrX}" y="${qrY}" width="${qrSize + boxPad * 2}" height="${qrSize + boxPad * 2}" rx="${12 * u}" fill="#ffffff"/>`,
-      `<image href="${qrDataUri}" x="${qrX + boxPad}" y="${qrY + boxPad}" width="${qrSize}" height="${qrSize}"/>`,
+      `<image href="${escapeAttr(qrDataUri)}" x="${qrX + boxPad}" y="${qrY + boxPad}" width="${qrSize}" height="${qrSize}"/>`,
       `<text x="${qrX + boxPad + qrSize / 2}" y="${qrY - 10 * u}" font-family="${FONT}" font-size="${22 * u}" fill="${fg}" opacity="0.75" text-anchor="middle">Scanează-mă</text>`
     );
   }

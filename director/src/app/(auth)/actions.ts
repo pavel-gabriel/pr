@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { safeNextPath } from "@/lib/safe";
 
 export async function login(formData: FormData) {
   const supabase = await createClient();
@@ -16,7 +17,7 @@ export async function login(formData: FormData) {
   }
 
   revalidatePath("/", "layout");
-  redirect(next.startsWith("/") ? next : "/cont");
+  redirect(safeNextPath(next));
 }
 
 export async function register(formData: FormData) {

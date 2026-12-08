@@ -10,6 +10,7 @@ import {
   updateItem,
 } from "../actions";
 import { redirect } from "next/navigation";
+import { ImageUploader } from "@/components/image-uploader";
 
 export const metadata = { title: "Gestionare meniu" };
 
@@ -168,7 +169,7 @@ export default async function MenuAdminPage({
                         />
                         Disponibil
                       </label>
-                      <input name="image" type="file" accept="image/*" className="text-sm" />
+                      <ImageUploader name="image_path" purpose="menu" />
                     </div>
                     <div className="flex items-center justify-end gap-3">
                       <button className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700">
@@ -225,7 +226,7 @@ export default async function MenuAdminPage({
                   className="rounded-lg border border-neutral-300 px-3 py-2 text-sm"
                 />
                 <div className="flex items-center gap-3">
-                  <input name="image" type="file" accept="image/*" className="grow text-sm" />
+                  <ImageUploader name="image_path" purpose="menu" className="grow text-sm" />
                   <button className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700">
                     Adaugă
                   </button>

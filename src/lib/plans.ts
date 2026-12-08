@@ -43,3 +43,27 @@ export const PLANS: Record<
 export function videosRemaining(plan: Plan, usedThisMonth: number): number {
   return Math.max(0, PLANS[plan].videosPerMonth - usedThisMonth);
 }
+
+// ── Corespondența Stripe: Price ID ↔ plan (un singur loc) ─────────────────
+
+/** Planurile plătite care au un Price ID în Stripe. */
+export type PaidPlan = "start" | "pro";
+
+/** Price ID-ul Stripe al unui plan plătit (din .env). */
+export function stripePriceIdForPlan(plan: PaidPlan): string | undefined {
+  return plan === "start"
+    ? process.env.STRIPE_PRICE_START
+    : process.env.STRIPE_PRICE_PRO;
+}
+
+/**
+ * Planul corespunzător unui Price ID Stripe, sau null dacă nu e un preț de
+ * plan (ex. taxa de configurare). Sursa de adevăr pentru planul unui
+ * abonament — metadata de la checkout se învechește la schimbarea planului.
+ */
+export function planForStripePriceId(priceId: string | null | undefined): PaidPlan | null {
+  if (!priceId) return null;
+  if (priceId === process.env.STRIPE_PRICE_START) return "start";
+  if (priceId === process.env.STRIPE_PRICE_PRO) return "pro";
+  return null;
+}

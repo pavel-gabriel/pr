@@ -1,7 +1,11 @@
 import type { Metadata } from "next";
+import { siteUrl } from "@/lib/site";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  // Fără metadataBase, adresele canonice și Open Graph relative rămân
+  // relative și Google le ignoră.
+  metadataBase: new URL(siteUrl()),
   title: {
     default: "FTF Consulting — Meniuri digitale cu video AI & Audit SEO",
     template: "%s | FTF Consulting",

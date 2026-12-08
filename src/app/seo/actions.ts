@@ -3,23 +3,17 @@
 import { redirect } from "next/navigation";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { runAudit } from "@/lib/seo/run-audit";
+import { assertPublicUrl } from "@/lib/net/safe-url";
 import { sendAdminEmail, sendEmail } from "@/lib/email";
 
-function normalizeUrl(raw: string): string | null {
+async function normalizeUrl(raw: string): Promise<string | null> {
   const value = raw.trim();
   if (!value) return null;
   try {
-    const url = new URL(value.startsWith("http") ? value : `https://${value}`);
-    if (!["http:", "https:"].includes(url.protocol)) return null;
-    if (!url.hostname.includes(".")) return null;
-    // Blocăm ținte interne (SSRF) — auditul e doar pentru site-uri publice.
-    if (
-      /^(localhost|127\.|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|169\.254\.|0\.)/.test(
-        url.hostname
-      )
-    ) {
-      return null;
-    }
+    const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
+    // Blocăm ținte interne (SSRF): rezolvăm DNS-ul și refuzăm orice adresă
+    // privată/rezervată — auditul e doar pentru site-uri publice.
+    await assertPublicUrl(url);
     return url.toString();
   } catch {
     return null;
@@ -27,7 +21,7 @@ function normalizeUrl(raw: string): string | null {
 }
 
 export async function createAudit(formData: FormData) {
-  const url = normalizeUrl(String(formData.get("url") ?? ""));
+  const url = await normalizeUrl(String(formData.get("url") ?? ""));
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
 
   if (!url) {
