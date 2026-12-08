@@ -59,24 +59,42 @@ jobs:
             echo "::warning::Secretele Supabase lipsesc — migrațiile NU se aplică automat. Vezi DEPLOY.md."
           fi
 
-      - uses: supabase/setup-cli@v1
+      - uses: actions/setup-node@v4
         if: steps.cfg.outputs.ready == 'true'
         with:
-          version: latest
+          node-version: 22
+
+      - name: Instalează Supabase CLI
+        if: steps.cfg.outputs.ready == 'true'
+        # NU folosim supabase/setup-cli: acțiunea interoghează API-ul GitHub ca
+        # să rezolve versiunea, iar pe runnerii partajați asta lovește limita
+        # de rată anonimă („Failed to resolve latest Supabase CLI release:
+        # rate limit exceeded") — a picat deja o dată așa.
+        #
+        # Pachetul npm aduce binarul ca dependență opțională per platformă
+        # (@supabase/cli-linux-x64), deci instalarea e integral din registry-ul
+        # npm, fără nicio atingere cu GitHub. Versiune fixă, ca deploy-urile să
+        # fie reproductibile.
+        run: |
+          npm i -g supabase@3.5.0
+          supabase --version
 
       - name: Leagă proiectul
         if: steps.cfg.outputs.ready == 'true'
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
-        run: supabase link --project-ref "${{ secrets.SUPABASE_PROJECT_REF }}"
+        run: supabase link --project-ref "${{ secrets.SUPABASE_PROJECT_REF }}" --yes
 
       - name: Ce s-ar aplica (dry-run)
         if: steps.cfg.outputs.ready == 'true'
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
-        run: supabase db push --dry-run
+        # `--remote` e OBLIGATORIU: din CLI 3.x, `db push` țintește implicit
+        # baza LOCALĂ (care nici nu există în CI). Fără el nu s-ar migra
+        # producția.
+        run: supabase db push --remote --dry-run
 
       - name: Aplică migrațiile
         id: push
@@ -85,10 +103,12 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
-          # Migrațiile 0001–0010 sunt idempotente (verificat rulându-le de
+          # Migrațiile 0001-0011 sunt idempotente (verificat rulându-le de
           # două ori la rând), deci un push peste o bază în care au fost
           # aplicate manual nu cade — nu e nevoie de `migration repair`.
-          supabase db push
+          # `--yes` e necesar: modificările pe hosted nu se aplică
+          # neinteractiv fără el.
+          supabase db push --remote --yes
           echo "applied=true" >> "$GITHUB_OUTPUT"
 
   deploy:
