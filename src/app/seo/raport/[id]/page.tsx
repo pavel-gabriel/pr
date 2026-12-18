@@ -222,7 +222,8 @@ export default async function ReportPage({
                 </button>
                 <p className="text-xs text-neutral-400 sm:col-span-2">
                   Plata securizată prin Stripe. Primul raport se generează
-                  imediat după plată.
+                  imediat după plată. Serviciul se adresează deocamdată
+                  clienților cu sediul în România.
                 </p>
               </form>
             </section>

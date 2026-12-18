@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { PromotedBadge } from "@/components/promoted-badge";
 import { createClient } from "@/lib/supabase/server";
 import type { ListingWithRelations } from "@/lib/types";
 import { LISTING_SELECT, getViewsLast30Days } from "@/lib/queries";
@@ -109,9 +110,7 @@ export default async function AccountPage({
                         {STATUS_LABELS[listing.status]}
                       </span>
                       {listing.is_featured && (
-                        <span className="ml-2 rounded-full bg-orange-600 px-2.5 py-0.5 text-xs font-semibold text-white">
-                          Promovat
-                        </span>
+                        <PromotedBadge size="sm" className="ml-2" />
                       )}
                     </p>
                     <p className="text-sm text-neutral-500">

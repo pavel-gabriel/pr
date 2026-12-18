@@ -1,7 +1,20 @@
 import Image from "next/image";
 import Link from "next/link";
 import type { ListingWithRelations } from "@/lib/types";
+import { PromotedBadge } from "@/components/promoted-badge";
 
+/**
+ * Nota afișată pentru o listare.
+ *
+ * ATENȚIE la formulare: valoarea e completată MANUAL de proprietarul firmei
+ * în formularul de listare (`listing-form.tsx`). Nu e preluată din Google,
+ * nu e sincronizată și nu o verifică nimeni. Prin urmare NU o prezentăm drept
+ * „recenzii Google" — ar fi o afirmație falsă despre recenzii, exact ce
+ * sancționează regulile de protecție a consumatorului.
+ *
+ * Dacă vrem note reale, trebuie preluate prin Google Places API și marcate ca
+ * atare; până atunci rămâne „declarată de firmă".
+ */
 export function GoogleRating({
   rating,
   count,
@@ -11,10 +24,12 @@ export function GoogleRating({
 }) {
   if (!rating) return null;
   return (
-    <span className="inline-flex items-center gap-1 text-sm">
+    <span className="inline-flex flex-wrap items-center gap-1 text-sm">
       <span className="text-amber-500">★</span>
       <span className="font-semibold">{rating.toFixed(1)}</span>
-      {count ? <span className="text-neutral-400">({count} recenzii Google)</span> : null}
+      <span className="text-neutral-500">
+        {count ? `(${count} recenzii)` : null} declarată de firmă, neverificată
+      </span>
     </span>
   );
 }
@@ -40,9 +55,7 @@ export function ListingCard({ listing }: { listing: ListingWithRelations }) {
           </div>
         )}
         {listing.is_featured && (
-          <span className="absolute left-3 top-3 rounded-full bg-orange-600 px-3 py-1 text-xs font-semibold text-white">
-            Promovat
-          </span>
+          <PromotedBadge size="sm" className="absolute left-3 top-3" />
         )}
         {listing.video_url && (
           <span className="absolute right-3 top-3 rounded-full bg-black/60 px-3 py-1 text-xs font-medium text-white">

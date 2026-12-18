@@ -96,6 +96,7 @@ export function SiteFooter() {
             <li><Link href="/seo" className="hover:text-emerald-600">Audit SEO gratuit</Link></li>
             <li><Link href="/despre" className="hover:text-emerald-600">Despre</Link></li>
             <li><Link href="/contact" className="hover:text-emerald-600">Contact</Link></li>
+            <li><Link href="/termeni" className="hover:text-emerald-600">Termeni și condiții</Link></li>
             <li><Link href="/confidentialitate" className="hover:text-emerald-600">Confidențialitate</Link></li>
           </ul>
         </nav>
@@ -108,22 +109,19 @@ export function SiteFooter() {
               </a>
             </li>
             <li>
-              <a
-                href="https://ec.europa.eu/consumers/odr/main/index.cfm?event=main.home2.show&lng=RO"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hover:text-emerald-600"
-              >
-                ODR
-              </a>
-            </li>
-            <li>
               <a href="https://anpc.ro/ce-este-sal/" target="_blank" rel="noopener noreferrer" className="hover:text-emerald-600">
                 SAL
               </a>
             </li>
           </ul>
         </nav>
+      </div>
+      <div className="mx-auto max-w-6xl px-4 pb-8 text-xs leading-5 text-neutral-500">
+        <p className="font-medium text-neutral-700">Date de identificare</p>
+        <p className="mt-1 break-words">
+          {COMPANY.name} · CUI: {COMPANY.cui} · Nr. ordine în registrul
+          comerțului: {COMPANY.regCom} · Sediul social: {COMPANY.address}
+        </p>
       </div>
       <p className="border-t border-neutral-100 py-4 text-center text-xs text-neutral-500">
         © {new Date().getFullYear()} FTF Consulting. Toate drepturile rezervate.

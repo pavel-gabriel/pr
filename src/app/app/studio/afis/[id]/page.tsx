@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { POSTER_FORMATS, POSTER_STYLES, type PosterFormat, type PosterStyle } from "@/lib/poster";
 import { resolvePosterUrls } from "@/lib/upload/poster-url";
 import { PosterTools } from "./poster-tools";
+import { AiNotice } from "../../ai-notice";
 
 export const metadata = { title: "Afișul tău" };
 
@@ -62,6 +63,8 @@ export default async function PosterPage({
           className="mx-auto max-h-[70vh] w-auto rounded-lg border border-neutral-100"
         />
       </div>
+
+      <AiNotice withSuggestion />
 
       <PosterTools
         svgUrl={svgUrl}

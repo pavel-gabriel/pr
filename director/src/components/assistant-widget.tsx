@@ -3,6 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useRef, useState } from "react";
+import { PromotedBadge } from "@/components/promoted-badge";
 
 interface AssistantListing {
   name: string;
@@ -84,8 +85,8 @@ export function AssistantWidget() {
         <div className="fixed bottom-24 right-5 z-40 flex h-[70vh] max-h-[560px] w-[min(24rem,calc(100vw-2.5rem))] flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-2xl">
           <div className="bg-orange-600 px-4 py-3 text-white">
             <p className="font-semibold">Ce poftești azi?</p>
-            <p className="text-xs text-orange-100">
-              Spune-mi ce cauți și îți recomand locuri din oraș.
+            <p className="text-xs text-orange-50">
+              Spune-mi ce cauți și caut în director, după filtrele tale.
             </p>
           </div>
 
@@ -140,12 +141,10 @@ export function AssistantWidget() {
                         <div className="min-w-0">
                           <p className="truncate text-sm font-semibold">
                             {listing.name}
-                            {listing.is_featured && (
-                              <span className="ml-1.5 rounded-full bg-orange-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                                Promovat
-                              </span>
-                            )}
                           </p>
+                          {listing.is_featured && (
+                            <PromotedBadge size="sm" className="mt-0.5" />
+                          )}
                           <p className="truncate text-xs text-neutral-500">
                             {listing.icon} {listing.category} · {listing.city}
                           </p>
@@ -154,21 +153,28 @@ export function AssistantWidget() {
                               <span className="text-amber-500">★</span>{" "}
                               <span className="font-medium">{listing.rating}</span>
                               {listing.rating_count ? (
-                                <span className="text-neutral-400"> ({listing.rating_count})</span>
+                                <span className="text-neutral-500"> ({listing.rating_count})</span>
                               ) : null}
                             </p>
                           )}
                         </div>
                       </Link>
                     ))}
+                    {entry.listings.some((l) => l.is_featured) && (
+                      <p className="text-xs">
+                        <Link href="/clasament" className="font-medium text-orange-800 underline">
+                          Cum ordonăm rezultatele
+                        </Link>
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
             ))}
 
             {loading && (
-              <p className="mr-8 w-fit rounded-2xl bg-neutral-100 px-3 py-2 text-sm text-neutral-400">
-                Caut recomandări…
+              <p className="mr-8 w-fit rounded-2xl bg-neutral-100 px-3 py-2 text-sm text-neutral-600">
+                Caut în director…
               </p>
             )}
           </div>

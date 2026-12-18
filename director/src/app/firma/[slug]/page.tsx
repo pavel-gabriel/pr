@@ -5,7 +5,9 @@ import type { Metadata } from "next";
 import { getListingBySlug } from "@/lib/queries";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { GoogleRating } from "@/components/listing-card";
-import { siteUrl } from "@/lib/types";
+import { PromotedBadge } from "@/components/promoted-badge";
+import { COMPANY } from "@/lib/company";
+import { SITE_NAME, siteUrl } from "@/lib/types";
 import {
   OUTBOUND_LINK_PROPS,
   jsonLdString,
@@ -74,15 +76,10 @@ export default async function ListingPage({
     telephone: listing.phone ?? undefined,
     url: `${siteUrl()}/firma/${listing.slug}`,
     sameAs: websiteHref ? [websiteHref] : undefined,
-    ...(listing.google_rating
-      ? {
-          aggregateRating: {
-            "@type": "AggregateRating",
-            ratingValue: listing.google_rating,
-            reviewCount: listing.google_rating_count ?? 1,
-          },
-        }
-      : {}),
+    // NU publicăm `aggregateRating`. Nota e completată manual de proprietar
+    // în formularul de listare, nu preluată din Google și neverificată de
+    // nimeni. Trimisă ca date structurate, ar ajunge la Google drept recenzie
+    // reală — adică o recenzie falsă publicată de noi.
   };
 
   return (
@@ -111,11 +108,19 @@ export default async function ListingPage({
           <h1 className="text-3xl font-bold">
             {listing.name}
             {listing.is_featured && (
-              <span className="ml-3 align-middle rounded-full bg-orange-600 px-3 py-1 text-xs font-semibold text-white">
-                Promovat
-              </span>
+              <PromotedBadge className="ml-3 align-middle" />
             )}
           </h1>
+          {listing.is_featured && (
+            <p className="mt-1 text-sm text-neutral-700">
+              Reclamă: această firmă are planul plătit „Promovat”, care o ridică
+              în rezultate.{" "}
+              <Link href="/clasament" className="font-medium text-orange-800 underline">
+                Cum ordonăm rezultatele
+              </Link>
+              .
+            </p>
+          )}
           <p className="mt-1 text-neutral-600">
             {listing.category.icon} {listing.category.name} · {listing.city.name}
           </p>
@@ -282,6 +287,53 @@ export default async function ListingPage({
           )}
         </section>
       )}
+      {/* Informare GDPR art. 14 — profil creat fără cererea firmei */}
+      {!listing.owner_id && (
+        <section
+          aria-labelledby="date-profil"
+          className="mt-8 rounded-2xl border border-neutral-200 bg-white p-6 text-sm text-neutral-700"
+        >
+          <h2 id="date-profil" className="font-bold text-neutral-900">
+            De unde provin datele acestui profil
+          </h2>
+          <p className="mt-2">
+            Profilul a fost creat de echipa {SITE_NAME} ({COMPANY.name}), nu de
+            firmă. Datele afișate (denumire, adresă, telefon, site, program,
+            descriere, poze și ratingul Google, introdus manual de administrator)
+            au fost adăugate de administratorul directorului, în scopul de a
+            lista afaceri locale. Când firma își revendică profilul, datele
+            ajung sub controlul ei.
+          </p>
+          <p className="mt-2">
+            Dacă datele privesc o persoană fizică (PFA, titular sau persoană de
+            contact), ai dreptul să cunoști sursa lor, să ceri corectarea sau
+            ștergerea lor și să te opui afișării. Detalii în{" "}
+            <Link href="/confidentialitate#listari-fara-cerere" className="text-orange-800 underline">
+              politica de confidențialitate
+            </Link>
+            .
+          </p>
+          <p className="mt-3">
+            <Link
+              href={`/semnaleaza?firma=${encodeURIComponent(listing.slug)}&motiv=date`}
+              className="inline-block rounded-lg bg-orange-700 px-4 py-2 font-medium text-white hover:bg-orange-800"
+            >
+              Cere corectarea sau ștergerea datelor
+            </Link>
+          </p>
+        </section>
+      )}
+
+      <p className="mt-6 text-sm text-neutral-600">
+        Ai observat o greșeală sau un conținut abuziv?{" "}
+        <Link
+          href={`/semnaleaza?firma=${encodeURIComponent(listing.slug)}`}
+          className="font-medium text-orange-800 underline"
+        >
+          Semnalează această listare
+        </Link>
+        .
+      </p>
     </main>
   );
 }

@@ -5,7 +5,7 @@ import type Stripe from "stripe";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getStripe, isStripeConfigured } from "@/lib/stripe";
-import { PLANS, planForStripePriceId, stripePriceIdForPlan } from "@/lib/plans";
+import { PLANS, planForStripePriceId, stripePriceIdForPlan, BUSINESS_LINE_BY_PRODUCT } from "@/lib/plans";
 import { getOwnedRestaurant } from "../actions";
 
 /** Zile de probă gratuită — se acordă o singură dată per client. */
@@ -204,6 +204,11 @@ export async function startCheckout(formData: FormData) {
   }
   if (reuseUrl) redirect(reuseUrl);
 
+  // `business_line` ajunge în metadata ca veniturile să poată fi separate pe
+  // linii (vezi BUSINESS_LINES în src/lib/plans.ts). Abonamentul e `mixt`:
+  // include și software, și creație publicitară.
+  const businessLine = BUSINESS_LINE_BY_PRODUCT.abonament_platforma;
+
   const sessionParams: Stripe.Checkout.SessionCreateParams = {
     mode: "subscription",
     customer: customerId,
@@ -211,11 +216,15 @@ export async function startCheckout(formData: FormData) {
       { price: priceId, quantity: 1 },
       ...(setupPrice && !isReturning ? [{ price: setupPrice, quantity: 1 }] : []),
     ],
+    // Obligatorie: adresa de facturare e dovada locului clientului, de care
+    // depinde tratamentul TVA. Fără ea nu putem nici verifica țara, nici
+    // justifica regimul aplicat.
+    billing_address_collection: "required",
     subscription_data: {
       trial_period_days: grantTrial ? TRIAL_DAYS : undefined,
-      metadata: { restaurant_id: restaurant.id, plan },
+      metadata: { restaurant_id: restaurant.id, plan, business_line: businessLine },
     },
-    metadata: { restaurant_id: restaurant.id, plan },
+    metadata: { restaurant_id: restaurant.id, plan, business_line: businessLine },
     success_url: `${siteUrl}/app/abonament?success=1`,
     cancel_url: `${siteUrl}/app/abonament`,
     locale: "ro",

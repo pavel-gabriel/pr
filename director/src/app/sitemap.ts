@@ -6,11 +6,14 @@ export const revalidate = 3600;
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const base = siteUrl();
+  const legalPages = ["clasament", "termeni", "confidentialitate", "contact"].map(
+    (path) => ({ url: `${base}/${path}`, changeFrequency: "yearly" as const })
+  );
 
   // La build (CI/Docker) cheile Supabase pot lipsi — sitemap-ul se
   // regenerează oricum la rulare (revalidate), deci întoarcem minimul.
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY || !process.env.NEXT_PUBLIC_SUPABASE_URL) {
-    return [{ url: base, changeFrequency: "daily" }];
+    return [{ url: base, changeFrequency: "daily" }, ...legalPages];
   }
   const admin = createAdminClient();
 
@@ -22,7 +25,10 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       admin.from("listings").select("slug, created_at").eq("status", "approved"),
     ]);
 
-  const entries: MetadataRoute.Sitemap = [{ url: base, changeFrequency: "daily" }];
+  const entries: MetadataRoute.Sitemap = [
+    { url: base, changeFrequency: "daily" },
+    ...legalPages,
+  ];
 
   for (const city of cities ?? []) {
     entries.push({ url: `${base}/${city.slug}`, changeFrequency: "daily" });

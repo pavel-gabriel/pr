@@ -1,3 +1,4 @@
+import { AiNotice } from "./ai-notice";
 import type {
   AdaptedContent,
   CalendarIdea,
@@ -29,6 +30,17 @@ export function PromoTextResult({
   kind: string;
   result: Record<string, unknown>;
 }) {
+  const body = renderResult(kind, result);
+  if (!body) return null;
+  return (
+    <div>
+      {body}
+      <AiNotice withSuggestion />
+    </div>
+  );
+}
+
+function renderResult(kind: string, result: Record<string, unknown>) {
   if (kind === "postare") {
     const variants = (result.variants as string[]) ?? [];
     const hashtags = (result.hashtags as string[]) ?? [];

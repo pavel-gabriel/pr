@@ -4,6 +4,7 @@ import type { Metadata } from "next";
 import { createClient } from "@/lib/supabase/server";
 import { getApprovedListingsPage, PAGE_SIZE, getCityBySlug } from "@/lib/queries";
 import { ListingCard } from "@/components/listing-card";
+import { RankingNotice } from "@/components/ranking-notice";
 import { Pagination, parsePage } from "@/components/pagination";
 import type { ListingCategory } from "@/lib/types";
 
@@ -68,6 +69,8 @@ export default async function CategoryPage({
         {category.icon} {category.name} în{" "}
         <span className="text-orange-600">{city.name}</span>
       </h1>
+
+      <RankingNotice className="mt-4" />
 
       {listings.length === 0 ? (
         <p className="mt-8 rounded-xl bg-white p-6 text-neutral-600 shadow-sm">

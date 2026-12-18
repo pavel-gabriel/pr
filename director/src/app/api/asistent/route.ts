@@ -71,8 +71,15 @@ export async function POST(request: Request) {
     reply =
       "Nu am găsit încă nimic potrivit în director pentru cererea asta. " +
       "Încearcă o altă categorie sau specialitate — sau, dacă e localul tău, adaugă-l gratuit!";
-  } else if (relaxed) {
-    reply += " Nu am găsit potriviri exacte, dar iată cele mai apropiate:";
+  } else {
+    // Plasările plătite apar primele: o spunem explicit, nu o lăsăm pe seama modelului.
+    if (listings.some((l) => l.is_featured)) {
+      reply +=
+        " Rezultatele marcate „Promovat” sunt reclame plătite și apar primele; restul sunt ordonate după ratingul Google.";
+    }
+    if (relaxed) {
+      reply += " Nu am găsit potriviri exacte, dar iată cele mai apropiate:";
+    }
   }
 
   return NextResponse.json({

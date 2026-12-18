@@ -92,7 +92,9 @@ export async function getApprovedListingsPage(
 
   const dataQuery = apply(supabase.from("listings").select(select))
     .order("is_featured", { ascending: false })
-    .order("google_rating", { ascending: false, nullsFirst: false })
+    // NU ordonăm după notă: e completată de proprietar în formular, deci
+    // oricine își putea urca poziția tastând 5.0. Criteriu neutru: vechimea.
+    .order("created_at", { ascending: false })
     .order("id")
     .range(from, from + pageSize - 1);
 

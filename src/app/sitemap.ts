@@ -11,6 +11,7 @@ const ROUTES: { path: string; changeFrequency: "weekly" | "monthly" | "yearly"; 
   { path: "/seo", changeFrequency: "monthly", priority: 0.8 },
   { path: "/despre", changeFrequency: "yearly", priority: 0.5 },
   { path: "/contact", changeFrequency: "yearly", priority: 0.6 },
+  { path: "/termeni", changeFrequency: "yearly", priority: 0.2 },
   { path: "/confidentialitate", changeFrequency: "yearly", priority: 0.2 },
 ];
 

@@ -23,6 +23,7 @@ import { createPoster } from "./poster-actions";
 import { ImageUploader } from "@/components/image-uploader";
 import { resolvePosterUrls } from "@/lib/upload/poster-url";
 import { PromoTextResult, kindLabel } from "./text-result";
+import { AiNotice } from "./ai-notice";
 
 export const metadata = { title: "Studio de promovare" };
 
@@ -231,6 +232,7 @@ export default async function StudioPage({
                         ? `Eșuat${video.error ? ` — ${video.error}` : ""}`
                         : "Se generează…"}
                   </p>
+                  {video.status === "done" && <AiNotice withSuggestion />}
                 </div>
                 {video.status === "done" && video.result_video_url ? (
                   <a

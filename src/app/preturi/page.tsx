@@ -26,8 +26,10 @@ export default function PricingPage() {
       <section className="mx-auto max-w-4xl px-4 py-16 text-center">
         <h1 className="text-3xl font-bold">Prețuri simple, fără surprize</h1>
         <p className="mx-auto mt-3 max-w-xl text-neutral-600">
-          14 zile gratuit, fără card. Apoi alegi planul potrivit — anulezi
-          oricând. Taxa unică de configurare ({SETUP_FEE_RON} lei) acoperă
+          14 zile gratuit pentru abonament. Îți cerem cardul la înscriere, dar
+          abonamentul nu se taxează în primele 14 zile — dacă anulezi până
+          atunci, nu plătești niciun abonament. Taxa unică de configurare
+          ({SETUP_FEE_RON} lei) se încasează la activare și acoperă
           digitalizarea meniului tău de către noi.
         </p>
 

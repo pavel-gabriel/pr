@@ -2,7 +2,8 @@ import { NextResponse, after } from "next/server";
 import type Stripe from "stripe";
 import { getStripe } from "@/lib/stripe";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { planForStripePriceId, type PaidPlan } from "@/lib/plans";
+import { planForStripePriceId, SELLING_COUNTRY, type PaidPlan } from "@/lib/plans";
+import { sendAdminEmail } from "@/lib/email";
 import { generateMonitorReport, type SeoMonitor } from "@/lib/seo/monitor";
 
 // Raportul SEO plătit se generează în fundal (after) după răspunsul către
@@ -141,6 +142,60 @@ export async function POST(request: Request) {
    * verificăm și în Stripe — evenimentul abonamentului nou poate fi încă în
    * drum.
    */
+  /**
+   * Țara clientului, din adresa de facturare colectată la checkout.
+   * `null` dacă nu o știm încă (de exemplu un trial fără adresă).
+   */
+  async function customerCountry(id: string | null): Promise<string | null> {
+    if (!id) return null;
+    try {
+      const customer = await stripe.customers.retrieve(id);
+      if (customer.deleted) return null;
+      return customer.address?.country ?? null;
+    } catch {
+      return null; // nu blocăm activarea pentru o eroare de rețea
+    }
+  }
+
+  /**
+   * Poartă fiscală: deocamdată vindem doar în România (vezi SELLING_COUNTRY).
+   * Un client dintr-un alt stat atrage TVA-ul din țara lui și plafonul OSS,
+   * iar noi nu avem încă acel regim pus la punct — așa că nu activăm planul
+   * plătit și anunțăm administratorul, ca plata să poată fi restituită.
+   *
+   * Blocăm DOAR când țara e cunoscută și diferită. O țară necunoscută nu
+   * oprește activarea: altfel orice client fără adresă completată ar fi
+   * refuzat pe nedrept.
+   */
+  async function blockedByCountry(
+    stripeCustomerId: string | null,
+    context: string
+  ): Promise<boolean> {
+    const country = await customerCountry(stripeCustomerId);
+    if (!country || country === SELLING_COUNTRY) return false;
+    console.error(
+      `[stripe] client din afara zonei de vânzare: ${country} (${context})`
+    );
+    try {
+      await sendAdminEmail(
+        `Plată dintr-o țară neacoperită: ${country}`,
+        [
+          `Un client cu adresa de facturare în ${country} a plătit pentru ${context}.`,
+          "",
+          "Planul plătit NU a fost activat, pentru că vindem deocamdată doar",
+          "clienților cu sediul în România (TVA în țara clientului / OSS).",
+          "",
+          "De făcut: restituie plata din Stripe sau clarifică regimul cu",
+          "contabilul înainte de a activa manual.",
+          `Client Stripe: ${stripeCustomerId ?? "necunoscut"}`,
+        ].join("\n")
+      );
+    } catch {
+      // Emailul e secundar; refuzul activării s-a produs oricum.
+    }
+    return true;
+  }
+
   async function recomputeRestaurantPlan(restaurantId: string) {
     const rows =
       must(
@@ -308,6 +363,15 @@ export async function POST(request: Request) {
       }
     }
 
+    // Poarta fiscală: nu activăm un plan plătit pentru un client din afara
+    // României (vezi blockedByCountry).
+    if (
+      ACTIVE_STATUSES.includes(sub.status) &&
+      (await blockedByCountry(customerId(sub), `abonament ${sub.id}`))
+    ) {
+      return;
+    }
+
     const periodEnd = sub.items.data[0]?.current_period_end;
     const row = {
       restaurant_id: restaurantId,
@@ -372,6 +436,18 @@ export async function POST(request: Request) {
     if (session.metadata?.kind !== "seo_monitor" || session.mode !== "payment") return;
     const monitorId = session.metadata.monitor_id;
     if (!monitorId) return;
+
+    // Aceeași poartă fiscală ca la abonamente. Aici avem adresa direct pe
+    // sesiune, deci nu mai interogăm clientul.
+    const country = session.customer_details?.address?.country ?? null;
+    if (country && country !== SELLING_COUNTRY) {
+      await blockedByCountry(
+        typeof session.customer === "string" ? session.customer : null,
+        `raport SEO (monitor ${monitorId})`
+      );
+      return;
+    }
+
     must(
       await admin
         .from("seo_monitors")

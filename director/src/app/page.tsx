@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { getApprovedListings, getCategories, getCities, getTags } from "@/lib/queries";
 import { ListingCard } from "@/components/listing-card";
+import { RankingNotice } from "@/components/ranking-notice";
 import { SITE_NAME } from "@/lib/types";
 
 export const revalidate = 300;
@@ -82,7 +83,8 @@ export default async function HomePage() {
       {/* Recomandate */}
       {featured.length > 0 && (
         <section className="mx-auto max-w-6xl px-4 py-10">
-          <h2 className="mb-4 text-xl font-bold">Recomandate în {mainCity!.name}</h2>
+          <h2 className="mb-4 text-xl font-bold">Afaceri în {mainCity!.name}</h2>
+          <RankingNotice className="mb-4" />
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
             {featured.map((listing) => (
               <ListingCard key={listing.id} listing={listing} />

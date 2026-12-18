@@ -67,3 +67,56 @@ export function planForStripePriceId(priceId: string | null | undefined): PaidPl
   if (priceId === process.env.STRIPE_PRICE_PRO) return "pro";
   return null;
 }
+
+
+// ── Linii de business (pentru încadrarea pe coduri CAEN) ──────────────────
+
+/**
+ * Platforma vinde trei lucruri cu substanță economică diferită, iar asta
+ * contează pentru încadrarea pe coduri CAEN și pentru contabilitate:
+ *
+ *  - `publicitate` — creație publicitară: texte, afișe, clipuri, audit și
+ *    monitorizare SEO, servicii de agenție. Asta e chiar miezul codului 7311.
+ *  - `software`    — închiriere de software: meniul digital QR, pe care
+ *    clientul îl administrează singur. Venitul e chirie, nu onorariu.
+ *  - `portal`      — operarea unui portal web propriu și vânzarea de
+ *    poziționare în el (planul „Promovat" din director).
+ *  - `mixt`        — un produs care le combină (vezi abonamentul mai jos).
+ *
+ * Eticheta merge în metadata Stripe la fiecare plată, ca veniturile să poată
+ * fi separate pe linii fără să fie nevoie de reconstituire manuală.
+ */
+export const BUSINESS_LINES = {
+  publicitate: "Creație publicitară",
+  software: "Închiriere software (SaaS)",
+  portal: "Portal web și plasare plătită",
+  mixt: "Mixt (software + publicitate)",
+} as const;
+
+export type BusinessLine = keyof typeof BUSINESS_LINES;
+
+/**
+ * Abonamentul platformei e deliberat marcat `mixt`: include și accesul la
+ * meniul digital (software), și generarea de clipuri și texte de promovare
+ * (publicitate). La o eventuală separare pe coduri CAEN, el e produsul care
+ * va trebui discutat cu contabilul, nu celelalte.
+ */
+export const BUSINESS_LINE_BY_PRODUCT = {
+  abonament_platforma: "mixt",
+  taxa_setup: "publicitate",
+  seo_raport_unic: "publicitate",
+  seo_monitorizare: "publicitate",
+  director_promovat: "portal",
+} as const satisfies Record<string, BusinessLine>;
+
+// ── Zona de vânzare ───────────────────────────────────────────────────────
+
+/**
+ * Deocamdată vindem doar clienților cu sediul în România.
+ *
+ * Motivul e fiscal, nu tehnic: un client dintr-un alt stat UE atrage TVA-ul
+ * din țara lui, plafonul OSS și obligația de a dovedi locul clientului.
+ * Până când asta e clarificată cu contabilul, colectăm adresa de facturare
+ * la plată (dovada locului) și refuzăm activarea pentru alte țări.
+ */
+export const SELLING_COUNTRY = "RO";

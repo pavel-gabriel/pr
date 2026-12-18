@@ -34,6 +34,7 @@ const STATIC_PATHS = new Set([
   "/servicii/marketing-digital",
   "/despre",
   "/contact",
+  "/termeni",
 ]);
 
 function buildCsp(opts: { nonce: string | null; allowFraming: boolean }): string {

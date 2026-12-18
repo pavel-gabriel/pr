@@ -126,7 +126,7 @@ export function ListingFormFields({
       </div>
       <div>
         <label htmlFor="google_rating" className="mb-1 block text-sm font-medium">
-          Rating Google (1–5)
+          Notă (1–5) — declarată de tine, afișată ca neverificată
         </label>
         <input
           id="google_rating"
@@ -141,7 +141,7 @@ export function ListingFormFields({
       </div>
       <div>
         <label htmlFor="google_rating_count" className="mb-1 block text-sm font-medium">
-          Nr. recenzii Google
+          Număr de recenzii — declarat de tine
         </label>
         <input
           id="google_rating_count"

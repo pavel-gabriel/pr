@@ -5,6 +5,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { getStripe } from "@/lib/stripe";
 import { SEO_MONITOR_PRICES } from "@/lib/seo/monitor";
+import { BUSINESS_LINE_BY_PRODUCT } from "@/lib/plans";
 
 /**
  * Pornește plata pentru monitorizarea SEO a unui URL: raport unic la cerere
@@ -70,11 +71,22 @@ export async function startMonitorCheckout(formData: FormData) {
 
   const stripe = getStripe();
   const site = process.env.NEXT_PUBLIC_SITE_URL;
-  const metadata = { kind: "seo_monitor", monitor_id: monitor.id };
+  // `business_line` separă veniturile pe linii (vezi src/lib/plans.ts).
+  // Monitorizarea SEO e creație/serviciu publicitar, nu software închiriat.
+  const metadata = {
+    kind: "seo_monitor",
+    monitor_id: monitor.id,
+    business_line:
+      billing === "one_time"
+        ? BUSINESS_LINE_BY_PRODUCT.seo_raport_unic
+        : BUSINESS_LINE_BY_PRODUCT.seo_monitorizare,
+  };
 
   const session = await stripe.checkout.sessions.create({
     mode: billing === "one_time" ? "payment" : "subscription",
     customer_email: email,
+    // Dovada locului clientului, de care depinde tratamentul TVA.
+    billing_address_collection: "required",
     line_items: [
       {
         quantity: 1,

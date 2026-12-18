@@ -8,6 +8,7 @@ import {
   getTags,
 } from "@/lib/queries";
 import { ListingCard } from "@/components/listing-card";
+import { RankingNotice } from "@/components/ranking-notice";
 
 export async function generateMetadata({
   params,
@@ -19,7 +20,7 @@ export async function generateMetadata({
   if (!city) return {};
   return {
     title: `Afaceri locale în ${city.name} — restaurante, cafenele, servicii`,
-    description: `Descoperă cele mai bune afaceri din ${city.name}: restaurante, cafenele, baruri și servicii locale, cu poze, video și rating Google.`,
+    description: `Descoperă afaceri din ${city.name}: restaurante, cafenele, baruri și servicii locale, cu poze, video și rating Google.`,
   };
 }
 
@@ -79,7 +80,8 @@ export default async function CityPage({
       </section>
 
       <section className="mt-10">
-        <h2 className="mb-3 text-lg font-semibold">Cele mai noi în {city.name}</h2>
+        <h2 className="mb-3 text-lg font-semibold">Afaceri în {city.name}</h2>
+        <RankingNotice className="mb-4" />
         {listings.length === 0 ? (
           <p className="rounded-xl bg-white p-6 text-neutral-600 shadow-sm">
             Încă adăugăm afaceri din {city.name}.{" "}

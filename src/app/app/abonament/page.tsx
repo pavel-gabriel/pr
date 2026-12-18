@@ -63,6 +63,19 @@ export default async function SubscriptionPage({
         )}
       </div>
 
+      {/* Zona de vânzare: deocamdată doar România (vezi SELLING_COUNTRY în
+          src/lib/plans.ts). Spus înainte de plată, nu după. */}
+      <p className="rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-600">
+        Serviciile se adresează deocamdată clienților cu sediul în România. La
+        plată îți cerem adresa de facturare; dacă adresa e din altă țară,
+        abonamentul nu se activează automat și te contactăm pentru restituire.
+        Dacă ai nevoie de facturare în afara României, scrie-ne la{" "}
+        <a href="mailto:contact@ftfconsulting.ro" className="underline">
+          contact@ftfconsulting.ro
+        </a>
+        .
+      </p>
+
       {!isStripeConfigured() ? (
         <p className="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-800">
           Plățile online nu sunt active încă pe acest mediu. Pentru activarea
